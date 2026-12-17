@@ -8,10 +8,10 @@ Connect local AI agents (**Antigravity, Claude Code, Cursor, Codex, OpenClaw**, 
 - **Built-in User Control:** One-click Master Pause toggle, live activity log, pinned-tab protection, and customizable Domain Blocklist.
 
 ## Quick Setup
-1. Install **SilentMCP — AI Browser Bridge** from the Chrome Web Store.
+1. Install **SilentMCP — AI Browser Bridge** from the Chrome Web Store (`ID: fpdeenjmgchnobcpoohechbapncigjid`).
 2. Run the local companion installer (Node.js 20+, macOS/Linux):
    ```bash
-   node companion/install.mjs <YOUR_EXTENSION_ID>
+   node companion/install.mjs fpdeenjmgchnobcpoohechbapncigjid
    ```
 3. Add `silentmcp-mcp.mjs` to your MCP configuration.
 

@@ -3,7 +3,7 @@
   "name": "SilentMCP — AI Browser Bridge",
   "short_name": "SilentMCP",
   "version": "1.0.0",
-  "description": "Connect local AI agents (MCP, Antigravity, Claude, Cursor) to Chrome silently — zero automation banner, zero debug popups, 100% local.",
+  "description": "Connect local AI agents (MCP, Antigravity, Claude, Cursor) to Chrome silently — zero automation banners, zero debug prompts.",
   "permissions": [
     "tabs",
     "scripting",
