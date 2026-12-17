@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "SilentMCP — AI Browser Bridge",
+  "short_name": "SilentMCP",
+  "version": "1.0.0",
+  "description": "Connect local AI agents (MCP, Antigravity, Claude, Cursor) to Chrome silently — zero automation banner, zero debug popups, 100% local.",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "alarms",
+    "storage",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "SilentMCP — AI Browser Bridge",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

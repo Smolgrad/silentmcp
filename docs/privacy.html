@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy — SilentMCP AI Browser Bridge</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; max-width: 760px; margin: 48px auto; padding: 0 20px; line-height: 1.65; color: #e2e8f0; background: #0b1120; }
+    h1, h2 { color: #f8fafc; }
+    a { color: #34d399; }
+    .card { background: #111c33; border: 1px solid #1e293b; border-radius: 12px; padding: 24px; }
+    .badge { display: inline-block; background: rgba(16,185,129,0.16); color: #34d399; padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; margin-bottom: 12px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">100% Local · Zero Telemetry</span>
+    <h1>Privacy Policy — SilentMCP</h1>
+    <p><strong>Effective Date:</strong> December 18, 2026</p>
+
+    <h2>1. Zero External Data Collection</h2>
+    <p>SilentMCP ("the Extension") operates <strong>100% locally on your own device</strong>. We do not collect, transmit, sell, store, or share your browsing history, page contents, credentials, cookies, or personal information with any external server or third party.</p>
+
+    <h2>2. How Local Native Messaging Works</h2>
+    <p>When enabled by the user, the Extension communicates strictly over Chrome's built-in <code>nativeMessaging</code> API with a companion local host process installed explicitly by the user on the same machine (<code>127.0.0.1</code>). No network connections are opened by the Extension to any remote server.</p>
+
+    <h2>3. Local Storage Only</h2>
+    <p>Extension preferences (pause state, custom host name, and user-defined blocked domains) are stored exclusively in your browser's local <code>chrome.storage.local</code> and ephemeral <code>chrome.storage.session</code> storage.</p>
+
+    <h2>4. User Control &amp; Security</h2>
+    <ul>
+      <li>You can pause or disable the bridge at any time with one click inside the popup.</li>
+      <li>You can block sensitive domains (such as banking or password managers) in the Extension's Safety Guard settings.</li>
+      <li>All actions are logged locally in the popup's Recent Activity panel during your session.</li>
+    </ul>
+
+    <h2>5. Contact</h2>
+    <p>Questions about this Privacy Policy? Contact the developer via the support email listed on the SilentMCP Chrome Web Store page.</p>
+  </div>
+</body>
+</html>

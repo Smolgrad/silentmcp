@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SilentMCP — AI Browser Bridge</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="SilentMCP" class="logo" />
+        <div>
+          <h1>SilentMCP</h1>
+          <span class="sub">AI Browser Bridge · v1.0</span>
+        </div>
+      </div>
+      <label class="switch" title="Enable / Pause AI Bridge">
+        <input type="checkbox" id="toggleEnabled" checked />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <section class="status-card" id="statusCard">
+      <div class="status-row">
+        <span class="pulse" id="statusDot"></span>
+        <span class="status-label" id="statusText">Checking connection…</span>
+      </div>
+      <div class="status-meta" id="statusMeta">100% local · Zero automation banners</div>
+    </section>
+
+    <section class="stats-grid">
+      <div class="stat">
+        <div class="stat-val" id="reqCount">0</div>
+        <div class="stat-lbl">Requests</div>
+      </div>
+      <div class="stat">
+        <div class="stat-val">127.0.0.1</div>
+        <div class="stat-lbl">Local Only</div>
+      </div>
+      <div class="stat">
+        <div class="stat-val">0</div>
+        <div class="stat-lbl">Banners</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title">Recent Agent Activity</div>
+      <ul class="log-list" id="logList">
+        <li class="empty">Waiting for your AI agent…</li>
+      </ul>
+    </section>
+
+    <details class="settings">
+      <summary>Settings &amp; Safety Guard</summary>
+      <div class="field">
+        <label for="hostName">Native Messaging Host</label>
+        <input id="hostName" type="text" placeholder="dev.silentmcp.bridge" />
+      </div>
+      <div class="field">
+        <label for="blockedDomains">Blocked domains (one per line, e.g. bank.com)</label>
+        <textarea id="blockedDomains" rows="3" placeholder="mybank.com"></textarea>
+      </div>
+      <button id="saveBtn" class="btn secondary">Save &amp; Reconnect</button>
+    </details>
+
+    <footer class="footer">
+      <button id="reconnectBtn" class="btn primary">Reconnect Bridge</button>
+      <div class="ext-id" id="extId">ID: …</div>
+    </footer>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
