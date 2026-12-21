@@ -7,6 +7,12 @@ Connect local AI agents (**Antigravity, Claude Code, Cursor, Codex, OpenClaw**, 
 - **100% Local & Private:** Communicates strictly over `127.0.0.1` with a `0600` per-machine token. Zero telemetry, zero external servers.
 - **Built-in User Control:** One-click Master Pause toggle, live activity log, pinned-tab protection, and customizable Domain Blocklist.
 
+## What's New in v1.1.0
+- **Rich `contentEditable` Support (Angular, ProseMirror, Slate, Lexical):** 3-tier `fill` cascade (`execCommand('insertText')` → `ClipboardEvent('paste')` → `textContent` fallback) with `clear`, `submit_key` (`enter`/`ctrl+enter`/`meta+enter`), and `actualLength` verification.
+- **Full Pointer/Mouse Click Sequence:** Dispatches `pointerdown → mousedown → focus → pointerup → mouseup → click` for modern UI libraries.
+- **New Zero-Eval Declarative Tools:** `silentmcp_press_key`, `silentmcp_select_option`, `silentmcp_get_meta`.
+- **Protocol Safety & Automated Tests:** Blocks `javascript:`/`vbscript:` navigation URLs; covered by `node --test tests/companion.test.mjs`.
+
 ## Quick Setup
 1. Install **SilentMCP — AI Browser Bridge** from the Chrome Web Store (`ID: fpdeenjmgchnobcpoohechbapncigjid`).
 2. Run the local companion installer (Node.js 20+, macOS/Linux):

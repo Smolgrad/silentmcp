@@ -3,7 +3,7 @@
 
 const DEFAULT_HOST = "dev.silentmcp.bridge";
 const ALARM_NAME = "silentmcp-keepalive";
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 
 let port = null;
 let reconnectTimer = null;
@@ -165,6 +165,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   return true;
 });
 
+function assertSafeNavUrl(url) {
+  const clean = String(url || "").trim();
+  if (/^\s*(javascript|vbscript):/i.test(clean)) {
+    throw new Error("Blocked unsafe URL protocol");
+  }
+  return clean;
+}
+
 async function assertUrlAllowed(url) {
   const { blockedDomains } = await getConfig();
   if (!blockedDomains.length || !url) return;
@@ -240,7 +248,7 @@ async function handleHostMessage(msg) {
     }
 
     case "open_tab": {
-      const url = String(params.url || "about:blank");
+      const url = assertSafeNavUrl(params.url || "about:blank");
       await assertUrlAllowed(url);
       await logAction("open_tab", url);
       const tab = await chrome.tabs.create({ url, active: params.active === true });
@@ -253,7 +261,7 @@ async function handleHostMessage(msg) {
 
     case "navigate_tab": {
       const tab = await resolveTab(params.tabId);
-      const url = String(params.url || "");
+      const url = assertSafeNavUrl(params.url || "");
       if (!url) throw new Error("Missing url");
       await assertUrlAllowed(url);
       await logAction("navigate_tab", url);
@@ -330,6 +338,8 @@ async function handleHostMessage(msg) {
             const item = { idx: interactive.length, tag: el.tagName.toLowerCase(), selector: cssPath(el) };
             if (el.getAttribute("type")) item.type = el.getAttribute("type");
             if (el.getAttribute("role")) item.role = el.getAttribute("role");
+            if (el.disabled || el.getAttribute("aria-disabled") === "true") item.disabled = true;
+            if (el.isContentEditable) item.contentEditable = true;
             if (text) item.text = text;
             if (el.tagName === "A" && el.href) item.href = el.href.slice(0, 200);
             interactive.push(item);
@@ -391,7 +401,15 @@ async function handleHostMessage(msg) {
           }
           if (!el) return { ok: false, error: "Element not found" };
           el.scrollIntoView({ behavior: "instant", block: "center" });
+          const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+          const cx = Math.round(rect.left + rect.width / 2);
+          const cy = Math.round(rect.top + rect.height / 2);
+          const evOpts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0 };
+          try { el.dispatchEvent(new PointerEvent("pointerdown", { ...evOpts, pointerId: 1, pointerType: "mouse", isPrimary: true })); } catch {}
+          try { el.dispatchEvent(new MouseEvent("mousedown", evOpts)); } catch {}
           el.focus?.();
+          try { el.dispatchEvent(new PointerEvent("pointerup", { ...evOpts, pointerId: 1, pointerType: "mouse", isPrimary: true })); } catch {}
+          try { el.dispatchEvent(new MouseEvent("mouseup", evOpts)); } catch {}
           el.click();
           return { ok: true, tag: el.tagName.toLowerCase(), text: (el.innerText || el.value || el.getAttribute("aria-label") || "").trim().slice(0, 120) };
         },
@@ -405,35 +423,225 @@ async function handleHostMessage(msg) {
       const selector = String(params.selector || "");
       const value = String(params.value ?? "");
       const submit = !!params.submit;
+      const clear = params.clear !== false;
+      const submitKey = String(params.submitKey || "enter").toLowerCase();
       if (!selector) throw new Error("Missing selector");
       await logAction("fill", selector);
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [selector, value, submit],
-        func: (sel, val, doSubmit) => {
+        args: [selector, value, submit, clear, submitKey],
+        func: (sel, val, doSubmit, doClear, subKey) => {
           const el = document.querySelector(sel);
           if (!el) return { ok: false, error: "Element not found" };
-          el.scrollIntoView({ behavior: "instant", block: "center" });
+          el.scrollIntoView?.({ behavior: "instant", block: "center" });
           el.focus?.();
-          if (el.isContentEditable) {
-            el.textContent = val;
-            el.dispatchEvent(new InputEvent("input", { bubbles: true, data: val }));
+
+          const readEditableText = () => String(el.innerText ?? el.textContent ?? "").replace(/\r\n/g, "\n");
+          const isEditable = !!el.isContentEditable || el.getAttribute?.("contenteditable") === "true" || el.getAttribute?.("contenteditable") === "";
+          let method = "value_setter";
+
+          if (isEditable) {
+            const selectAll = () => {
+              const selObj = window.getSelection?.();
+              if (!selObj || !document.createRange) return;
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              selObj.removeAllRanges();
+              selObj.addRange(range);
+            };
+            const collapseEnd = () => {
+              const selObj = window.getSelection?.();
+              if (!selObj || !document.createRange) return;
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              range.collapse(false);
+              selObj.removeAllRanges();
+              selObj.addRange(range);
+            };
+
+            if (doClear) {
+              selectAll();
+              try {
+                document.execCommand?.("delete", false, null);
+              } catch {}
+            } else {
+              collapseEnd();
+            }
+
+            // Tier 1: beforeinput + execCommand('insertText') — Angular/ProseMirror/Slate/Lexical/Google Flow native path
+            let inserted = false;
+            try {
+              el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: val }));
+            } catch {}
+            try {
+              if (typeof document.execCommand === "function") {
+                const okExec = document.execCommand("insertText", false, val);
+                const cur = readEditableText();
+                if (okExec && (val === "" || cur.includes(val.slice(0, Math.min(20, val.length))))) {
+                  inserted = true;
+                  method = "execCommand";
+                }
+              }
+            } catch {}
+
+            // Tier 2: synthetic ClipboardEvent('paste') with DataTransfer
+            if (!inserted) {
+              try {
+                if (typeof DataTransfer === "function" && typeof ClipboardEvent === "function") {
+                  const dt = new DataTransfer();
+                  dt.setData("text/plain", val);
+                  const pasteEv = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
+                  el.dispatchEvent(pasteEv);
+                  const cur = readEditableText();
+                  if (val === "" || cur.includes(val.slice(0, Math.min(20, val.length)))) {
+                    inserted = true;
+                    method = "paste";
+                  }
+                }
+              } catch {}
+            }
+
+            // Tier 3: direct textContent fallback + full input/change/keyup chain
+            if (!inserted) {
+              el.textContent = doClear ? val : readEditableText() + val;
+              method = "textContent";
+            }
+
+            try {
+              el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: val }));
+            } catch {
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            try {
+              el.dispatchEvent(new KeyboardEvent("keyup", { key: "Unidentified", bubbles: true }));
+            } catch {}
           } else {
             const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
             const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-            if (setter) setter.call(el, val);
-            else el.value = val;
-            el.dispatchEvent(new Event("input", { bubbles: true }));
+            const nextVal = doClear ? val : String(el.value || "") + val;
+            if (setter) setter.call(el, nextVal);
+            else el.value = nextVal;
+            try {
+              el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: val }));
+            } catch {
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+            }
             el.dispatchEvent(new Event("change", { bubbles: true }));
           }
+
           if (doSubmit) {
-            if (el.form) el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit();
-            else el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+            if (!isEditable && el.form) {
+              el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit();
+            } else {
+              const keyOpts = {
+                key: "Enter",
+                code: "Enter",
+                keyCode: 13,
+                which: 13,
+                bubbles: true,
+                cancelable: true,
+                ctrlKey: subKey === "ctrl+enter",
+                metaKey: subKey === "meta+enter",
+              };
+              el.dispatchEvent(new KeyboardEvent("keydown", keyOpts));
+              el.dispatchEvent(new KeyboardEvent("keypress", keyOpts));
+              el.dispatchEvent(new KeyboardEvent("keyup", keyOpts));
+            }
           }
-          return { ok: true, tag: el.tagName.toLowerCase(), length: val.length };
+
+          const actualLength = isEditable ? readEditableText().length : String(el.value || "").length;
+          return { ok: true, tag: el.tagName.toLowerCase(), contentEditable: isEditable, method, length: val.length, actualLength };
         },
       });
       if (!result?.ok) throw new Error(result?.error || "Fill failed");
+      return reply(result);
+    }
+
+    case "press_key": {
+      const tab = await resolveTab(params.tabId);
+      const key = String(params.key || "Enter");
+      const selector = params.selector ? String(params.selector) : "";
+      const ctrlKey = !!params.ctrlKey;
+      const metaKey = !!params.metaKey;
+      const shiftKey = !!params.shiftKey;
+      const altKey = !!params.altKey;
+      await logAction("press_key", key);
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [key, selector, ctrlKey, metaKey, shiftKey, altKey],
+        func: (k, sel, ctrl, meta, shift, alt) => {
+          const el = sel ? document.querySelector(sel) : (document.activeElement || document.body);
+          if (!el) return { ok: false, error: "Target element not found" };
+          el.focus?.();
+          const codeMap = { Enter: "Enter", Escape: "Escape", Tab: "Tab", Backspace: "Backspace", Space: "Space", " ": "Space" };
+          const keyCodeMap = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, " ": 32, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39 };
+          const opts = {
+            key: k,
+            code: codeMap[k] || k,
+            keyCode: keyCodeMap[k] || 0,
+            which: keyCodeMap[k] || 0,
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: ctrl,
+            metaKey: meta,
+            shiftKey: shift,
+            altKey: alt,
+          };
+          el.dispatchEvent(new KeyboardEvent("keydown", opts));
+          if (k === "Enter" || k.length === 1) el.dispatchEvent(new KeyboardEvent("keypress", opts));
+          el.dispatchEvent(new KeyboardEvent("keyup", opts));
+          return { ok: true, key: k, tag: (el.tagName || "").toLowerCase() };
+        },
+      });
+      if (!result?.ok) throw new Error(result?.error || "press_key failed");
+      return reply(result);
+    }
+
+    case "select_option": {
+      const tab = await resolveTab(params.tabId);
+      const selector = String(params.selector || "");
+      const value = params.value !== undefined ? String(params.value) : null;
+      const label = params.label !== undefined ? String(params.label) : null;
+      if (!selector || (value === null && label === null)) throw new Error("Provide selector and value or label");
+      await logAction("select_option", selector);
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [selector, value, label],
+        func: (sel, val, lbl) => {
+          const el = document.querySelector(sel);
+          if (!el || el.tagName !== "SELECT") return { ok: false, error: "Select element not found" };
+          const opts = Array.from(el.options || []);
+          const target = opts.find((o) => (val !== null ? o.value === val : o.text.trim().toLowerCase() === lbl.trim().toLowerCase()));
+          if (!target) return { ok: false, error: "Option not found" };
+          el.value = target.value;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+          return { ok: true, value: target.value, label: target.text.trim() };
+        },
+      });
+      if (!result?.ok) throw new Error(result?.error || "select_option failed");
+      return reply(result);
+    }
+
+    case "get_meta": {
+      const tab = await resolveTab(params.tabId);
+      await logAction("get_meta", tab.url || "");
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => {
+          const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute("href") || "";
+          const description = document.querySelector('meta[name="description"]')?.getAttribute("content") || "";
+          const robots = document.querySelector('meta[name="robots"]')?.getAttribute("content") || "";
+          const h1 = Array.from(document.querySelectorAll("h1")).map((e) => (e.innerText || "").trim().slice(0, 120));
+          const hreflang = Array.from(document.querySelectorAll('link[rel="alternate"][hreflang]')).map((e) => ({
+            lang: e.getAttribute("hreflang") || "",
+            href: e.getAttribute("href") || "",
+          }));
+          const jsonLdCount = document.querySelectorAll('script[type="application/ld+json"]').length;
+          return { url: location.href, title: document.title, description, robots, canonical, h1, hreflang, jsonLdCount };
+        },
+      });
       return reply(result);
     }
 
