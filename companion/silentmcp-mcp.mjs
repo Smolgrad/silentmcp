@@ -37,6 +37,7 @@ const TOOLS = [
   { name: "silentmcp_press_key", description: "Dispatch keyboard events (Enter, Escape, Tab, arrows) on a selector or active element.", inputSchema: { type: "object", required: ["key"], properties: { tab_id: { type: "integer" }, key: { type: "string" }, selector: { type: "string" }, ctrl: { type: "boolean", default: false }, meta: { type: "boolean", default: false }, shift: { type: "boolean", default: false }, browser: { type: "string", enum: ["chrome", "edge"], default: "chrome" } } } },
   { name: "silentmcp_select_option", description: "Select an option in a <select> dropdown by value or visible label.", inputSchema: { type: "object", required: ["selector"], properties: { tab_id: { type: "integer" }, selector: { type: "string" }, value: { type: "string" }, label: { type: "string" }, browser: { type: "string", enum: ["chrome", "edge"], default: "chrome" } } } },
   { name: "silentmcp_get_meta", description: "Read compact SEO/metadata (title, canonical, hreflang, H1, robots, JSON-LD count) without full page text.", inputSchema: { type: "object", properties: { tab_id: { type: "integer" }, browser: { type: "string", enum: ["chrome", "edge"], default: "chrome" } } } },
+  { name: "silentmcp_check_update", description: "Trigger Chrome Web Store update check and reload SilentMCP automatically when a newer version is available.", inputSchema: { type: "object", properties: { auto_reload: { type: "boolean", default: true }, browser: { type: "string", enum: ["chrome", "edge"], default: "chrome" } } } },
   { name: "silentmcp_extract", description: "Extract text or attribute values matching a CSS selector.", inputSchema: { type: "object", required: ["selector"], properties: { tab_id: { type: "integer" }, selector: { type: "string" }, attribute: { type: "string" }, browser: { type: "string", enum: ["chrome", "edge"], default: "chrome" } } } },
 ];
 
@@ -49,15 +50,15 @@ rl.on("line", async (line) => {
   const { id, method, params } = req;
   if (method === "notifications/initialized") return;
   try {
-    if (method === "initialize") return send({ jsonrpc: "2.0", id, result: { protocolVersion: params?.protocolVersion || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "silentmcp", version: "1.1.0" } } });
+    if (method === "initialize") return send({ jsonrpc: "2.0", id, result: { protocolVersion: params?.protocolVersion || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "silentmcp", version: "1.2.0" } } });
     if (method === "tools/list") return send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
     if (method === "tools/call") {
       const a = params?.arguments || {};
       const b = a.browser || "chrome";
-      const map = { silentmcp_tabs: "list_tabs", silentmcp_open: "open_tab", silentmcp_read: "read_page", silentmcp_click: "click", silentmcp_fill: "fill", silentmcp_press_key: "press_key", silentmcp_select_option: "select_option", silentmcp_get_meta: "get_meta", silentmcp_extract: "extract" };
+      const map = { silentmcp_tabs: "list_tabs", silentmcp_open: "open_tab", silentmcp_read: "read_page", silentmcp_click: "click", silentmcp_fill: "fill", silentmcp_press_key: "press_key", silentmcp_select_option: "select_option", silentmcp_get_meta: "get_meta", silentmcp_check_update: "check_update", silentmcp_extract: "extract" };
       const act = map[params?.name];
       if (!act) throw new Error("Unknown tool: " + params?.name);
-      const out = await rpcCall(b, act, { tabId: a.tab_id, url: a.url, active: a.active, maxChars: a.max_chars, selector: a.selector, text: a.text, value: a.value, label: a.label, clear: a.clear, submit: a.submit, submitKey: a.submit_key, key: a.key, ctrlKey: a.ctrl, metaKey: a.meta, shiftKey: a.shift, attribute: a.attribute });
+      const out = await rpcCall(b, act, { tabId: a.tab_id, url: a.url, active: a.active, maxChars: a.max_chars, selector: a.selector, text: a.text, value: a.value, label: a.label, clear: a.clear, submit: a.submit, submitKey: a.submit_key, key: a.key, ctrlKey: a.ctrl, metaKey: a.meta, shiftKey: a.shift, autoReload: a.auto_reload, attribute: a.attribute });
       return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: out }] } });
     }
     if (id !== undefined) send({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });

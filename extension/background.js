@@ -3,7 +3,7 @@
 
 const DEFAULT_HOST = "dev.silentmcp.bridge";
 const ALARM_NAME = "silentmcp-keepalive";
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 
 let port = null;
 let reconnectTimer = null;
@@ -119,6 +119,12 @@ function ensureKeepalive() {
 
 chrome.runtime.onStartup.addListener(() => { ensureKeepalive(); connectNative(); });
 chrome.runtime.onInstalled.addListener(() => { ensureKeepalive(); connectNative(); });
+chrome.runtime.onUpdateAvailable.addListener((details) => {
+  try {
+    sendToHost({ type: "update_available", currentVersion: VERSION, nextVersion: details?.version || null, ts: Date.now() });
+  } catch {}
+  setTimeout(() => chrome.runtime.reload(), 150);
+});
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== ALARM_NAME) return;
@@ -232,6 +238,24 @@ async function handleHostMessage(msg) {
     case "ping": {
       const tabs = await chrome.tabs.query({});
       return reply({ pong: true, version: VERSION, tabs: tabs.length, ts: Date.now() });
+    }
+
+    case "check_update": {
+      await logAction("check_update");
+      const updateRes = await new Promise((resolve) => {
+        try {
+          chrome.runtime.requestUpdateCheck((status, details) => {
+            const err = chrome.runtime.lastError?.message || null;
+            resolve({ status: status || "unknown", version: details?.version || null, error: err });
+          });
+        } catch (e) {
+          resolve({ status: "error", version: null, error: String(e?.message || e) });
+        }
+      });
+      if (updateRes.status === "update_available" && params.autoReload !== false) {
+        setTimeout(() => chrome.runtime.reload(), 300);
+      }
+      return reply({ currentVersion: VERSION, ...updateRes });
     }
 
     case "list_tabs": {
