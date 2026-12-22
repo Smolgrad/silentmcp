@@ -3,7 +3,8 @@
 
 const DEFAULT_HOST = "dev.silentmcp.bridge";
 const ALARM_NAME = "silentmcp-keepalive";
-const VERSION = "1.2.0";
+const UPDATE_ALARM_NAME = "silentmcp-autoupdate";
+const VERSION = "1.2.1";
 
 let port = null;
 let reconnectTimer = null;
@@ -115,6 +116,23 @@ function scheduleReconnect() {
 
 function ensureKeepalive() {
   chrome.alarms.create(ALARM_NAME, { periodInMinutes: 0.4 });
+  chrome.alarms.create(UPDATE_ALARM_NAME, { periodInMinutes: 60 });
+}
+
+function triggerUpdateCheck(autoReload = true) {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.requestUpdateCheck((status, details) => {
+        const err = chrome.runtime.lastError?.message || null;
+        if (status === "update_available" && autoReload) {
+          setTimeout(() => chrome.runtime.reload(), 300);
+        }
+        resolve({ status: status || "unknown", version: details?.version || null, error: err });
+      });
+    } catch (e) {
+      resolve({ status: "error", version: null, error: String(e?.message || e) });
+    }
+  });
 }
 
 chrome.runtime.onStartup.addListener(() => { ensureKeepalive(); connectNative(); });
@@ -127,6 +145,10 @@ chrome.runtime.onUpdateAvailable.addListener((details) => {
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === UPDATE_ALARM_NAME) {
+    await triggerUpdateCheck(true);
+    return;
+  }
   if (alarm.name !== ALARM_NAME) return;
   const cfg = await getConfig();
   if (!cfg.enabled) return;
@@ -242,19 +264,7 @@ async function handleHostMessage(msg) {
 
     case "check_update": {
       await logAction("check_update");
-      const updateRes = await new Promise((resolve) => {
-        try {
-          chrome.runtime.requestUpdateCheck((status, details) => {
-            const err = chrome.runtime.lastError?.message || null;
-            resolve({ status: status || "unknown", version: details?.version || null, error: err });
-          });
-        } catch (e) {
-          resolve({ status: "error", version: null, error: String(e?.message || e) });
-        }
-      });
-      if (updateRes.status === "update_available" && params.autoReload !== false) {
-        setTimeout(() => chrome.runtime.reload(), 300);
-      }
+      const updateRes = await triggerUpdateCheck(params.autoReload !== false);
       return reply({ currentVersion: VERSION, ...updateRes });
     }
 

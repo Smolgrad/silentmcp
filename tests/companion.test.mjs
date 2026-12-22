@@ -98,16 +98,17 @@ function makeFakeEditable({ execCommandOk = true, execCommandInserts = true, pas
   return { el, events, execCalls, ctx };
 }
 
-test('extension manifest v3 is v1.2.0 without debugger or eval', () => {
+test('extension manifest v3 is v1.2.1 without debugger or eval', () => {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '1.2.0');
+  assert.equal(manifest.version, '1.2.1');
   assert.ok(!manifest.permissions.includes('debugger'), 'Must never request chrome.debugger');
   assert.ok(manifest.permissions.includes('nativeMessaging'));
   const rawBg = fs.readFileSync(bgPath, 'utf8');
-  assert.ok(rawBg.includes('const VERSION = "1.2.0"'));
+  assert.ok(rawBg.includes('const VERSION = "1.2.1"'));
   assert.ok(rawBg.includes('Blocked unsafe URL protocol'));
   assert.ok(rawBg.includes('case "check_update":'));
+  assert.ok(rawBg.includes('periodInMinutes: 60'));
   assert.ok(rawBg.includes('chrome.runtime.requestUpdateCheck'));
   assert.ok(rawBg.includes('chrome.runtime.onUpdateAvailable.addListener'));
   const bgCode = rawBg.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -151,7 +152,7 @@ test('fill falls back to textContent when execCommand and paste both fail', () =
   assert.ok(events.some((e) => e.type === 'change'));
 });
 
-test('silentmcp-mcp v1.2.0 exposes new declarative tools over JSON-RPC stdio', async () => {
+test('silentmcp-mcp v1.2.1 exposes new declarative tools over JSON-RPC stdio', async () => {
   const proc = spawn(process.execPath, [mcpScript], { stdio: ['pipe', 'pipe', 'pipe'] });
   const lines = [];
   let buf = '';
@@ -173,7 +174,7 @@ test('silentmcp-mcp v1.2.0 exposes new declarative tools over JSON-RPC stdio', a
   await new Promise((resolve) => proc.on('close', resolve));
   assert.equal(lines.length, 3);
   assert.equal(lines[0].result.serverInfo.name, 'silentmcp');
-  assert.equal(lines[0].result.serverInfo.version, '1.2.0');
+  assert.equal(lines[0].result.serverInfo.version, '1.2.1');
   const toolNames = lines[1].result.tools.map((t) => t.name);
   for (const req of ['silentmcp_tabs', 'silentmcp_read', 'silentmcp_fill', 'silentmcp_press_key', 'silentmcp_select_option', 'silentmcp_get_meta', 'silentmcp_check_update']) {
     assert.ok(toolNames.includes(req), `Missing MCP tool: ${req}`);
