@@ -4,7 +4,7 @@
 const DEFAULT_HOST = "dev.silentmcp.bridge";
 const ALARM_NAME = "silentmcp-keepalive";
 const UPDATE_ALARM_NAME = "silentmcp-autoupdate";
-const VERSION = "1.2.1";
+const VERSION = "1.3.0";
 
 let port = null;
 let reconnectTimer = null;
@@ -195,7 +195,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 function assertSafeNavUrl(url) {
   const clean = String(url || "").trim();
-  if (/^\s*(javascript|vbscript):/i.test(clean)) {
+  if (/^\s*(javascript|vbscript|data):/i.test(clean)) {
     throw new Error("Blocked unsafe URL protocol");
   }
   return clean;
@@ -363,9 +363,20 @@ async function handleHostMessage(msg) {
             }
             return parts.join(" > ");
           };
+          const queryAllDeep = (root, selector, out = [], depth = 0) => {
+            if (!root || depth > 5) return out;
+            try {
+              for (const el of root.querySelectorAll(selector)) out.push(el);
+            } catch {}
+            const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+            for (const el of all) {
+              if (el.shadowRoot) queryAllDeep(el.shadowRoot, selector, out, depth + 1);
+            }
+            return out;
+          };
           const interactive = [];
           const q = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="switch"], [contenteditable="true"]';
-          for (const el of document.querySelectorAll(q)) {
+          for (const el of queryAllDeep(document, q)) {
             if (interactive.length >= limitItems) break;
             if (!isVis(el)) continue;
             const text = (el.innerText || el.value || el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("title") || "").trim().replace(/\s+/g, " ").slice(0, 100);
@@ -679,21 +690,72 @@ async function handleHostMessage(msg) {
       return reply(result);
     }
 
+    case "hover": {
+      const tab = await resolveTab(params.tabId);
+      const selector = params.selector ? String(params.selector) : "";
+      const textMatch = params.text ? String(params.text) : "";
+      const index = Number(params.index || 0);
+      if (!selector && !textMatch) throw new Error("Provide selector or text");
+      await logAction("hover", selector || textMatch);
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [selector, textMatch, index],
+        func: (sel, txt, idx) => {
+          let el = null;
+          if (sel) {
+            el = document.querySelectorAll(sel)[idx] || null;
+          } else {
+            const low = txt.toLowerCase();
+            const cands = Array.from(document.querySelectorAll('a, button, [role="button"], [role="link"], [role="menuitem"], [role="tab"], li, div'))
+              .filter((e) => {
+                const r = e.getBoundingClientRect();
+                return r.width > 2 && r.height > 2 && (e.innerText || e.getAttribute("aria-label") || "").trim().toLowerCase().includes(low);
+              })
+              .sort((a, b) => (a.innerText || "").length - (b.innerText || "").length);
+            el = cands[idx] || null;
+          }
+          if (!el) return { ok: false, error: "Element not found" };
+          el.scrollIntoView?.({ behavior: "instant", block: "center" });
+          const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+          const cx = Math.round(rect.left + rect.width / 2);
+          const cy = Math.round(rect.top + rect.height / 2);
+          const evOpts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy };
+          try { el.dispatchEvent(new PointerEvent("pointerover", { ...evOpts, pointerId: 1, pointerType: "mouse", isPrimary: true })); } catch {}
+          try { el.dispatchEvent(new PointerEvent("pointerenter", { ...evOpts, bubbles: false, pointerId: 1, pointerType: "mouse", isPrimary: true })); } catch {}
+          try { el.dispatchEvent(new MouseEvent("mouseover", evOpts)); } catch {}
+          try { el.dispatchEvent(new MouseEvent("mouseenter", { ...evOpts, bubbles: false })); } catch {}
+          try { el.dispatchEvent(new MouseEvent("mousemove", evOpts)); } catch {}
+          return { ok: true, tag: el.tagName.toLowerCase(), text: (el.innerText || el.getAttribute("aria-label") || "").trim().slice(0, 120) };
+        },
+      });
+      if (!result?.ok) throw new Error(result?.error || "Hover failed");
+      return reply(result);
+    }
+
     case "scroll": {
       const tab = await resolveTab(params.tabId);
       const y = Number(params.y ?? 600);
       const mode = String(params.mode || "by");
+      const selector = params.selector ? String(params.selector) : "";
+      await logAction("scroll", selector || mode);
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [y, mode],
-        func: (dy, m) => {
+        args: [y, mode, selector],
+        func: (dy, m, sel) => {
+          if (sel) {
+            const el = document.querySelector(sel);
+            if (!el) return { ok: false, error: "Element not found" };
+            el.scrollIntoView({ behavior: "instant", block: "center" });
+            return { ok: true, scrolledTo: sel, scrollY: window.scrollY, scrollHeight: document.body.scrollHeight };
+          }
           if (m === "top") window.scrollTo(0, 0);
           else if (m === "bottom") window.scrollTo(0, document.body.scrollHeight);
           else if (m === "to") window.scrollTo(0, dy);
           else window.scrollBy(0, dy);
-          return { scrollY: window.scrollY, scrollHeight: document.body.scrollHeight };
+          return { ok: true, scrollY: window.scrollY, scrollHeight: document.body.scrollHeight };
         },
       });
+      if (result && result.ok === false) throw new Error(result.error || "Scroll failed");
       return reply(result);
     }
 
@@ -701,23 +763,31 @@ async function handleHostMessage(msg) {
       const tab = await resolveTab(params.tabId);
       const selector = params.selector ? String(params.selector) : "";
       const text = params.text ? String(params.text) : "";
+      const gone = Boolean(params.gone);
       const timeoutMs = Math.min(Number(params.timeoutMs || 15000), 45000);
+      if (!selector && !text) throw new Error("Provide selector or text");
+      await logAction("wait_for", `${gone ? "gone:" : ""}${selector || text}`);
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [selector, text, timeoutMs],
-        func: (sel, txt, timeout) => new Promise((resolve) => {
+        args: [selector, text, timeoutMs, gone],
+        func: (sel, txt, timeout, waitGone) => new Promise((resolve) => {
+          const isPresent = () => {
+            if (sel && document.querySelector(sel)) return true;
+            if (txt && (document.body?.innerText || "").includes(txt)) return true;
+            return false;
+          };
           const check = () => {
-            if (sel && document.querySelector(sel)) return { found: true, matched: sel };
-            if (txt && (document.body?.innerText || "").includes(txt)) return { found: true, matched: txt };
+            const present = isPresent();
+            if (waitGone ? !present : present) return { found: !waitGone, gone: waitGone, matched: sel || txt };
             return null;
           };
           const hit = check();
-          if (hit) return resolve(hit);
+          if (hit) return resolve({ ...hit, elapsedMs: 0 });
           const started = Date.now();
           const iv = setInterval(() => {
             const h = check();
             if (h) { clearInterval(iv); resolve({ ...h, elapsedMs: Date.now() - started }); }
-            else if (Date.now() - started >= timeout) { clearInterval(iv); resolve({ found: false, timeout: true }); }
+            else if (Date.now() - started >= timeout) { clearInterval(iv); resolve({ found: false, gone: false, timeout: true, elapsedMs: Date.now() - started }); }
           }, 250);
         }),
       });
