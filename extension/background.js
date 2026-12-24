@@ -570,7 +570,8 @@ async function handleHostMessage(msg) {
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         args: [selector, value, submit, clear, submitKey, typingMode],
-        func: (sel, val, doSubmit, doClear, subKey, tMode = "auto") => {
+        func: async (sel, val, doSubmit, doClear, subKey, tMode = "auto") => {
+          const settle = (ms = 45) => new Promise((r) => setTimeout(r, ms));
           const queryAllDeep = (root, selector, out = [], depth = 0) => {
             if (!root || depth > 5) return out;
             try {
@@ -621,6 +622,7 @@ async function handleHostMessage(msg) {
               try {
                 document.execCommand?.("delete", false, null);
               } catch {}
+              await settle(25);
             } else {
               collapseEnd();
             }
@@ -631,35 +633,51 @@ async function handleHostMessage(msg) {
               return val === "" || cur.includes(val.slice(0, Math.min(20, val.length)));
             };
 
-            // Optional chars mode: character-by-character beforeinput + execCommand('insertText') for strict Lexical/Draft.js editors
+            // Optional chars mode: character-by-character beforeinput (with execCommand fallback only if char didn't land)
             if (tMode === "chars") {
               let allOk = true;
               for (const ch of val) {
+                const beforeLen = readEditableText().length;
                 try {
                   el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: ch }));
                 } catch {}
-                let okCh = false;
-                try {
-                  if (typeof document.execCommand === "function") {
-                    okCh = document.execCommand("insertText", false, ch);
-                  }
-                } catch {}
-                if (!okCh) allOk = false;
+                await settle(10);
+                if (readEditableText().length <= beforeLen) {
+                  let okCh = false;
+                  try {
+                    if (typeof document.execCommand === "function") {
+                      okCh = document.execCommand("insertText", false, ch);
+                    }
+                  } catch {}
+                  if (!okCh) allOk = false;
+                }
               }
+              await settle(40);
               if (allOk && textMatched()) {
                 inserted = true;
                 method = "chars";
               }
             }
 
-            // Tier 1: beforeinput + execCommand('insertText') — Angular/ProseMirror/Slate/Google Flow native path
+            // Tier 1a: Async beforeinput('insertText') — Lexical (Threads/IG/FB) commits asynchronously!
+            // Always settle & check textMatched() BEFORE trying execCommand/paste so text is NEVER duplicated 4x.
             if (!inserted && tMode !== "paste") {
               try {
                 el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: val }));
               } catch {}
+              await settle(45);
+              if (textMatched()) {
+                inserted = true;
+                method = "beforeinput";
+              }
+            }
+
+            // Tier 1b: execCommand('insertText') — Angular/ProseMirror/Slate/Google Flow native path (ONLY if Tier 1a didn't commit)
+            if (!inserted && tMode !== "paste") {
               try {
                 if (typeof document.execCommand === "function") {
                   const okExec = document.execCommand("insertText", false, val);
+                  await settle(45);
                   if (okExec && textMatched()) {
                     inserted = true;
                     method = "execCommand";
@@ -682,6 +700,7 @@ async function handleHostMessage(msg) {
                     data: val,
                     dataTransfer: dt,
                   }));
+                  await settle(45);
                   if (textMatched()) {
                     inserted = true;
                     method = "beforeinput_paste";
@@ -699,6 +718,7 @@ async function handleHostMessage(msg) {
                   dt.setData("text/plain", val);
                   const pasteEv = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
                   el.dispatchEvent(pasteEv);
+                  await settle(45);
                   if (textMatched()) {
                     inserted = true;
                     method = "paste";
@@ -707,21 +727,30 @@ async function handleHostMessage(msg) {
               } catch {}
             }
 
-            // Tier 3: direct textContent fallback + full input/change/keyup chain
+            // Tier 3: direct textContent fallback + full input/change/keyup chain + settle to catch async rollback
             if (!inserted) {
               el.textContent = doClear ? val : readEditableText() + val;
               method = "textContent";
+              try {
+                el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: val }));
+              } catch {
+                el.dispatchEvent(new Event("input", { bubbles: true }));
+              }
+              el.dispatchEvent(new Event("change", { bubbles: true }));
+              try {
+                el.dispatchEvent(new KeyboardEvent("keyup", { key: "Unidentified", bubbles: true }));
+              } catch {}
+              await settle(45);
+            } else if (method === "execCommand" || method === "chars") {
+              try {
+                el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: val }));
+              } catch {
+                el.dispatchEvent(new Event("input", { bubbles: true }));
+              }
+              el.dispatchEvent(new Event("change", { bubbles: true }));
+            } else {
+              el.dispatchEvent(new Event("change", { bubbles: true }));
             }
-
-            try {
-              el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: val }));
-            } catch {
-              el.dispatchEvent(new Event("input", { bubbles: true }));
-            }
-            el.dispatchEvent(new Event("change", { bubbles: true }));
-            try {
-              el.dispatchEvent(new KeyboardEvent("keyup", { key: "Unidentified", bubbles: true }));
-            } catch {}
           } else {
             const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
             const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;

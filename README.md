@@ -8,6 +8,7 @@ Connect local AI agents (**Antigravity, Claude Code, Cursor, Codex, OpenClaw**, 
 - **Built-in User Control:** One-click Master Pause toggle, live activity log, pinned-tab protection, and customizable Domain Blocklist.
 
 ## What's New in v1.4.1
+- **Async Lexical Anti-Duplication in `silentmcp_fill`:** Awaits a short DOM settle (`45ms`) after each rich-editor tier (`beforeinput` → `execCommand` → `insertFromPaste` → `paste` → `textContent`) before checking `textMatched()`, preventing 4× text duplication in async Lexical editors (Threads / Instagram / Facebook).
 - **Dropdown Menu Items in `read_page` & `click`:** Includes `[role="menuitem"]`, `[role="menuitemradio"]`, `[role="menuitemcheckbox"]`, and `[role="option"]` so dropdown/popover menu actions can be read and clicked by text cleanly.
 
 ## What's New in v1.4.0

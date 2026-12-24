@@ -15,11 +15,12 @@ const hostScript = path.join(repoRoot, 'companion', 'silentmcp-host.mjs');
 const manifestPath = path.join(repoRoot, 'extension', 'manifest.json');
 const bgPath = path.join(repoRoot, 'extension', 'background.js');
 
-function extractCaseFunc(caseName, funcArgs) {
+function extractCaseFunc(caseName, funcArgs, isAsync = false) {
   const src = fs.readFileSync(bgPath, 'utf8');
   const start = src.indexOf(`case "${caseName}":`);
   assert.ok(start > 0, `case "${caseName}" not found`);
-  const funcMarker = `func: (${funcArgs}) => {`;
+  const prefix = isAsync ? 'async ' : '';
+  const funcMarker = `func: ${prefix}(${funcArgs}) => {`;
   const fStart = src.indexOf(funcMarker, start);
   assert.ok(fStart > 0, `${caseName} func signature not found`);
   const openBrace = src.indexOf('{', fStart);
@@ -36,11 +37,11 @@ function extractCaseFunc(caseName, funcArgs) {
     }
   }
   assert.ok(end > openBrace, `${caseName} func body closing brace not found`);
-  return `(${funcArgs}) => ${src.slice(openBrace, end + 1)}`;
+  return `${prefix}(${funcArgs}) => ${src.slice(openBrace, end + 1)}`;
 }
 
 function extractFillFunc() {
-  return extractCaseFunc('fill', 'sel, val, doSubmit, doClear, subKey, tMode = "auto"');
+  return extractCaseFunc('fill', 'sel, val, doSubmit, doClear, subKey, tMode = "auto"', true);
 }
 
 function makeFakeEditable({ execCommandOk = true, execCommandInserts = true, pasteInserts = false, initial = 'old', appendOnInsert = false } = {}) {
@@ -106,6 +107,7 @@ function makeFakeEditable({ execCommandOk = true, execCommandInserts = true, pas
     Event: FakeEvent,
     HTMLInputElement: class {},
     HTMLTextAreaElement: class {},
+    setTimeout,
   };
   return { el, events, execCalls, ctx };
 }
@@ -161,11 +163,11 @@ test('extension manifest v3 is v1.4.1 without debugger or eval', () => {
   assert.ok(!/\bnew\s+Function\s*\(/.test(bgCode), 'Zero new Function() allowed');
 });
 
-test('fill uses execCommand insertText for contentEditable (Google Flow / Angular / ProseMirror)', () => {
+test('fill uses execCommand insertText for contentEditable (Google Flow / Angular / ProseMirror)', async () => {
   const fnSrc = extractFillFunc();
   const { events, execCalls, ctx } = makeFakeEditable({ execCommandOk: true, execCommandInserts: true });
   const fn = vm.runInNewContext(fnSrc, ctx);
-  const res = fn('div[contenteditable]', 'Golden sunset over mountains', true, true, 'ctrl+enter');
+  const res = await fn('div[contenteditable]', 'Golden sunset over mountains', true, true, 'ctrl+enter');
   assert.equal(res.ok, true);
   assert.equal(res.contentEditable, true);
   assert.equal(res.method, 'execCommand');
@@ -176,28 +178,28 @@ test('fill uses execCommand insertText for contentEditable (Google Flow / Angula
   assert.ok(events.some((e) => e.type === 'keydown' && e.key === 'Enter' && e.ctrlKey === true));
 });
 
-test('fill falls back to ClipboardEvent paste when execCommand returns false', () => {
+test('fill falls back to ClipboardEvent paste when execCommand returns false', async () => {
   const fnSrc = extractFillFunc();
   const { el, ctx } = makeFakeEditable({ execCommandOk: false, execCommandInserts: false, pasteInserts: true });
   const fn = vm.runInNewContext(fnSrc, ctx);
-  const res = fn('div[contenteditable]', 'Pasted prompt text', false, true, 'enter');
+  const res = await fn('div[contenteditable]', 'Pasted prompt text', false, true, 'enter');
   assert.equal(res.ok, true);
   assert.equal(res.method, 'paste');
   assert.equal(el.textContent, 'Pasted prompt text');
 });
 
-test('fill falls back to textContent when execCommand and paste both fail', () => {
+test('fill falls back to textContent when execCommand and paste both fail', async () => {
   const fnSrc = extractFillFunc();
   const { el, events, ctx } = makeFakeEditable({ execCommandOk: false, execCommandInserts: false, pasteInserts: false });
   const fn = vm.runInNewContext(fnSrc, ctx);
-  const res = fn('div[contenteditable]', 'Direct fallback text', false, true, 'enter');
+  const res = await fn('div[contenteditable]', 'Direct fallback text', false, true, 'enter');
   assert.equal(res.ok, true);
   assert.equal(res.method, 'textContent');
   assert.equal(el.textContent, 'Direct fallback text');
   assert.ok(events.some((e) => e.type === 'change'));
 });
 
-test('fill chars typingMode types character-by-character for strict Lexical editors', () => {
+test('fill chars typingMode types character-by-character for strict Lexical editors', async () => {
   const fnSrc = extractFillFunc();
   const { el, events, execCalls, ctx } = makeFakeEditable({
     execCommandOk: true,
@@ -205,7 +207,7 @@ test('fill chars typingMode types character-by-character for strict Lexical edit
     appendOnInsert: true,
   });
   const fn = vm.runInNewContext(fnSrc, ctx);
-  const res = fn('div[contenteditable]', 'Hello!', false, true, 'enter', 'chars');
+  const res = await fn('div[contenteditable]', 'Hello!', false, true, 'enter', 'chars');
   assert.equal(res.ok, true);
   assert.equal(res.method, 'chars');
   assert.equal(el.textContent, 'Hello!');
@@ -578,14 +580,15 @@ test('silentmcp-host chunks >500 KB upload_file under 900 KB per native message,
   }
 });
 
-test('fill Lexical background-tab path anchors Selection inside <p>, uses beforeinput(insertFromPaste), and returns ok:false on editor rollback', () => {
+test('fill Lexical background-tab path anchors Selection inside <p>, avoids 4x async duplication, and returns ok:false on editor rollback', async () => {
   const fnSrc = extractFillFunc();
   const rangeTargets = [];
   const pChild = { tagName: 'P' };
   const events = [];
-  let acceptBeforeInputPaste = true;
+  let mode = 'async_beforeinput';
 
   const makeLexicalCtx = () => {
+    const execCalls = [];
     const el = {
       tagName: 'DIV',
       isContentEditable: true,
@@ -598,10 +601,18 @@ test('fill Lexical background-tab path anchors Selection inside <p>, uses before
       getAttribute: (k) => (k === 'contenteditable' ? 'true' : null),
       dispatchEvent(ev) {
         events.push(ev);
-        if (acceptBeforeInputPaste && ev.type === 'beforeinput' && ev.inputType === 'insertFromPaste') {
+        if (mode === 'async_beforeinput' && ev.type === 'beforeinput' && ev.inputType === 'insertText') {
+          const txt = ev.data || '';
+          setTimeout(() => {
+            el.innerText += txt;
+            el.textContent += txt;
+          }, 15);
+        } else if (mode === 'paste_only' && ev.type === 'beforeinput' && ev.inputType === 'insertFromPaste') {
           const txt = ev.dataTransfer?.getData('text/plain') || '';
-          el.innerText = txt;
-          el.textContent = txt;
+          setTimeout(() => {
+            el.innerText += txt;
+            el.textContent += txt;
+          }, 10);
         }
         return true;
       },
@@ -614,6 +625,7 @@ test('fill Lexical background-tab path anchors Selection inside <p>, uses before
     class FakeEv { constructor(type, opts = {}) { this.type = type; Object.assign(this, opts); } }
     return {
       el,
+      execCalls,
       ctx: {
         document: {
           querySelector: () => el,
@@ -622,7 +634,15 @@ test('fill Lexical background-tab path anchors Selection inside <p>, uses before
             selectNodeContents(node) { rangeTargets.push(node); },
             collapse() {},
           }),
-          execCommand: () => false,
+          execCommand(cmd, _ui, arg) {
+            execCalls.push({ cmd, arg });
+            if (cmd === 'insertText') {
+              el.innerText += String(arg ?? '');
+              el.textContent += String(arg ?? '');
+              return true;
+            }
+            return false;
+          },
         },
         window: { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) },
         DataTransfer: FakeDT,
@@ -633,23 +653,37 @@ test('fill Lexical background-tab path anchors Selection inside <p>, uses before
         Event: FakeEv,
         HTMLInputElement: class {},
         HTMLTextAreaElement: class {},
+        setTimeout,
       },
     };
   };
 
-  // 1. Lexical accepts beforeinput(insertFromPaste) in background tab
+  // 1. Async Lexical beforeinput(insertText) commits after 15ms -> MUST stop immediately (1x text, NEVER 4x!)
+  mode = 'async_beforeinput';
+  const env0 = makeLexicalCtx();
+  const fn0 = vm.runInNewContext(fnSrc, env0.ctx);
+  const res0 = await fn0('[role="dialog"] [role="textbox"]', 'Проходит тест ровно 1 раз!', false, true, 'enter', 'auto');
+  assert.equal(res0.ok, true);
+  assert.equal(res0.method, 'beforeinput');
+  assert.equal(env0.el.textContent, 'Проходит тест ровно 1 раз!');
+  assert.equal(env0.execCalls.filter((c) => c.cmd === 'insertText').length, 0, 'Must NOT fall through to execCommand after async beforeinput commit');
+
+  // 2. Lexical accepts async beforeinput(insertFromPaste) when insertText is ignored
+  mode = 'paste_only';
   const env1 = makeLexicalCtx();
+  env1.ctx.document.execCommand = () => false;
   const fn1 = vm.runInNewContext(fnSrc, env1.ctx);
-  const res1 = fn1('[role="dialog"] [role="textbox"]', 'Hello from background Threads tab!', false, true, 'enter', 'auto');
+  const res1 = await fn1('[role="dialog"] [role="textbox"]', 'Hello from background Threads tab!', false, true, 'enter', 'auto');
   assert.equal(res1.ok, true);
   assert.equal(res1.method, 'beforeinput_paste');
+  assert.equal(env1.el.textContent, 'Hello from background Threads tab!');
   assert.ok(rangeTargets.includes(pChild), 'Selection must anchor inside deepest <p> child');
   assert.ok(events.some((e) => e.type === 'focusin'));
 
-  // 2. Editor reverts textContent back to empty <p><br></p> -> MUST return ok: false!
-  acceptBeforeInputPaste = false;
+  // 3. Editor reverts textContent back to empty <p><br></p> -> MUST return ok: false!
+  mode = 'revert';
   const env2 = makeLexicalCtx();
-  // Simulate Lexical immediately reverting textContent assignment to "\n"
+  env2.ctx.document.execCommand = () => false;
   Object.defineProperty(env2.el, 'textContent', {
     get: () => '\n',
     set: () => {},
@@ -659,7 +693,7 @@ test('fill Lexical background-tab path anchors Selection inside <p>, uses before
     set: () => {},
   });
   const fn2 = vm.runInNewContext(fnSrc, env2.ctx);
-  const res2 = fn2('[role="dialog"] [role="textbox"]', 'This gets reverted by Lexical', false, true, 'enter', 'auto');
+  const res2 = await fn2('[role="dialog"] [role="textbox"]', 'This gets reverted by Lexical', false, true, 'enter', 'auto');
   assert.equal(res2.ok, false);
   assert.match(res2.error, /reverted/i);
   assert.equal(res2.actualLength, 0);
