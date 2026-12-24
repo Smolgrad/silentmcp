@@ -7,6 +7,9 @@ Connect local AI agents (**Antigravity, Claude Code, Cursor, Codex, OpenClaw**, 
 - **100% Local & Private:** Communicates strictly over `127.0.0.1` with a `0600` per-machine token. Zero telemetry, zero external servers.
 - **Built-in User Control:** One-click Master Pause toggle, live activity log, pinned-tab protection, and customizable Domain Blocklist.
 
+## What's New in v1.4.1
+- **Dropdown Menu Items in `read_page` & `click`:** Includes `[role="menuitem"]`, `[role="menuitemradio"]`, `[role="menuitemcheckbox"]`, and `[role="option"]` so dropdown/popover menu actions can be read and clicked by text cleanly.
+
 ## What's New in v1.4.0
 - **Background File Upload (`silentmcp_upload_file` — MCP tool #17):** Upload local files (up to 50 MB) directly to `<input type="file">` or drag-and-drop zones with zero OS file picker and zero focus steal, using automatic 450 KB chunked Native Messaging (`upload_begin` → `upload_chunk` → `upload_commit` / `upload_abort`) and in-page `DataTransfer` + `File` injection.
 - **Hidden File Input Discovery & Deep Shadow DOM Fallback:** `read_page` now surfaces hidden `<input type="file">` elements (`hiddenFileInput: true`, `accept`, `multiple`), and `click`, `hover`, `scroll`, and `fill` automatically fall back to open Shadow DOM traversal (`queryAllDeep`).

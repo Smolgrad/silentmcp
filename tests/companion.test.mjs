@@ -131,14 +131,17 @@ function attachNativeReader(stream, onMessage) {
   });
 }
 
-test('extension manifest v3 is v1.4.0 without debugger or eval', () => {
+test('extension manifest v3 is v1.4.1 without debugger or eval', () => {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '1.4.0');
+  assert.equal(manifest.version, '1.4.1');
   assert.ok(!manifest.permissions.includes('debugger'), 'Must never request chrome.debugger');
   assert.ok(manifest.permissions.includes('nativeMessaging'));
   const rawBg = fs.readFileSync(bgPath, 'utf8');
-  assert.ok(rawBg.includes('const VERSION = "1.4.0"'));
+  assert.ok(rawBg.includes('const VERSION = "1.4.1"'));
+  assert.ok(rawBg.includes('[role="menuitem"]'));
+  assert.ok(rawBg.includes('[role="menuitemradio"]'));
+  assert.ok(rawBg.includes('[role="option"]'));
   assert.ok(rawBg.includes('Blocked unsafe URL protocol'));
   assert.ok(rawBg.includes('javascript|vbscript|data'));
   assert.ok(rawBg.includes('queryAllDeep'));
@@ -390,7 +393,7 @@ test('silentmcp-mcp v1.4.0 exposes all 17 declarative tools over JSON-RPC stdio'
   await new Promise((resolve) => proc.on('close', resolve));
   assert.equal(lines.length, 3);
   assert.equal(lines[0].result.serverInfo.name, 'silentmcp');
-  assert.equal(lines[0].result.serverInfo.version, '1.4.0');
+  assert.equal(lines[0].result.serverInfo.version, '1.4.1');
   const tools = lines[1].result.tools;
   const toolNames = tools.map((t) => t.name);
   assert.equal(toolNames.length, 17);

@@ -4,7 +4,7 @@
 const DEFAULT_HOST = "dev.silentmcp.bridge";
 const ALARM_NAME = "silentmcp-keepalive";
 const UPDATE_ALARM_NAME = "silentmcp-autoupdate";
-const VERSION = "1.4.0";
+const VERSION = "1.4.1";
 
 const UPLOAD_TTL_MS = 60_000;
 const UPLOAD_MAX_TOTAL_BYTES = 100 * 1024 * 1024;
@@ -443,7 +443,7 @@ async function handleHostMessage(msg) {
             return out;
           };
           const interactive = [];
-          const q = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="switch"], [contenteditable="true"]';
+          const q = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="switch"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [contenteditable="true"]';
           for (const el of queryAllDeep(document, q)) {
             if (interactive.length >= limitItems) break;
             const isFileInput = el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "file";
@@ -525,7 +525,7 @@ async function handleHostMessage(msg) {
             el = list[idx] || null;
           } else {
             const low = txt.toLowerCase();
-            const q = 'a, button, input[type="submit"], input[type="button"], [role="button"], [role="link"], [role="tab"], label';
+            const q = 'a, button, input[type="submit"], input[type="button"], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], label';
             const matchText = (nodes) => nodes
               .filter((e) => {
                 const r = e.getBoundingClientRect();
