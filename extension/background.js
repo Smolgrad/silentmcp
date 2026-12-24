@@ -4,7 +4,26 @@
 const DEFAULT_HOST = "dev.silentmcp.bridge";
 const ALARM_NAME = "silentmcp-keepalive";
 const UPDATE_ALARM_NAME = "silentmcp-autoupdate";
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
+
+const UPLOAD_TTL_MS = 60_000;
+const UPLOAD_MAX_TOTAL_BYTES = 100 * 1024 * 1024;
+const uploadSessions = new Map();
+
+function sweepUploadSessions() {
+  const now = Date.now();
+  for (const [id, sess] of uploadSessions.entries()) {
+    if (now - sess.updatedAt > UPLOAD_TTL_MS) {
+      uploadSessions.delete(id);
+    }
+  }
+}
+
+function getUploadTotalBytes() {
+  let total = 0;
+  for (const sess of uploadSessions.values()) total += sess.totalBytes;
+  return total;
+}
 
 let port = null;
 let reconnectTimer = null;
@@ -150,6 +169,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     return;
   }
   if (alarm.name !== ALARM_NAME) return;
+  sweepUploadSessions();
   const cfg = await getConfig();
   if (!cfg.enabled) return;
   if (!port) connectNative();
@@ -346,16 +366,64 @@ async function handleHostMessage(msg) {
             return r.width > 1 && r.height > 1;
           };
           const cssPath = (el) => {
-            if (el.id) return "#" + CSS.escape(el.id);
+            const isUnique = (cand) => {
+              if (!cand) return false;
+              try { return document.querySelectorAll(cand).length === 1; } catch { return false; }
+            };
+            if (el.id) {
+              const idSel = "#" + CSS.escape(el.id);
+              if (isUnique(idSel)) return idSel;
+            }
             const tid = el.getAttribute("data-testid") || el.getAttribute("data-test-id");
-            if (tid) return `[data-testid="${CSS.escape(tid)}"]`;
+            if (tid) {
+              const tidAttr = el.getAttribute("data-testid") ? "data-testid" : "data-test-id";
+              const tidSel = `[${tidAttr}="${CSS.escape(tid)}"]`;
+              if (isUnique(tidSel)) return tidSel;
+            }
             const nm = el.getAttribute("name");
-            if (nm && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)) return `${el.tagName.toLowerCase()}[name="${CSS.escape(nm)}"]`;
+            if (nm && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)) {
+              const nmSel = `${el.tagName.toLowerCase()}[name="${CSS.escape(nm)}"]`;
+              if (isUnique(nmSel)) return nmSel;
+            }
+            const tag = el.tagName.toLowerCase();
+            const role = el.getAttribute("role") || "";
+            const ariaLabel = (el.getAttribute("aria-label") || "").trim();
+            const isCe = !!el.isContentEditable || el.getAttribute("contenteditable") === "true";
+            const inDialog = !!(el.closest && el.closest('[role="dialog"]'));
+            const semCands = [];
+            if (role && isCe) semCands.push(`[role="${CSS.escape(role)}"][contenteditable="true"]`);
+            if (tag === "input" && (el.getAttribute("type") || "").toLowerCase() === "file") {
+              const acc = (el.getAttribute("accept") || "").trim();
+              if (acc) semCands.push(`input[type="file"][accept="${CSS.escape(acc)}"]`);
+              semCands.push('input[type="file"]');
+            }
+            if (ariaLabel && ariaLabel.length <= 80) {
+              const rolePart = role ? `[role="${CSS.escape(role)}"]` : "";
+              semCands.push(`${tag}${rolePart}[aria-label="${CSS.escape(ariaLabel)}"]`);
+              if (isCe) semCands.push(`[contenteditable="true"][aria-label="${CSS.escape(ariaLabel)}"]`);
+            }
+            if (role) semCands.push(`[role="${CSS.escape(role)}"]`);
+            if (isCe) semCands.push('[contenteditable="true"]');
+            for (const c of semCands) {
+              if (inDialog && isUnique(`[role="dialog"] ${c}`)) return `[role="dialog"] ${c}`;
+              if (isUnique(c)) return c;
+            }
+            if (inDialog && semCands.length) return `[role="dialog"] ${semCands[0]}`;
             const parts = [];
             let cur = el;
-            while (cur && cur.nodeType === 1 && parts.length < 5) {
+            while (cur && cur.nodeType === 1 && parts.length < 6) {
               let seg = cur.tagName.toLowerCase();
               if (cur.id) { parts.unshift("#" + CSS.escape(cur.id)); break; }
+              if (cur.getAttribute && cur.getAttribute("role") === "dialog") {
+                parts.unshift('[role="dialog"]');
+                break;
+              }
+              const curTid = cur.getAttribute && (cur.getAttribute("data-testid") || cur.getAttribute("data-test-id"));
+              if (curTid) {
+                const aName = cur.getAttribute("data-testid") ? "data-testid" : "data-test-id";
+                parts.unshift(`[${aName}="${CSS.escape(curTid)}"]`);
+                break;
+              }
               const sib = cur.parentElement ? Array.from(cur.parentElement.children).filter((c) => c.tagName === cur.tagName) : [];
               if (sib.length > 1) seg += `:nth-of-type(${sib.indexOf(cur) + 1})`;
               parts.unshift(seg);
@@ -378,13 +446,21 @@ async function handleHostMessage(msg) {
           const q = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="switch"], [contenteditable="true"]';
           for (const el of queryAllDeep(document, q)) {
             if (interactive.length >= limitItems) break;
-            if (!isVis(el)) continue;
+            const isFileInput = el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "file";
+            const visible = isVis(el);
+            if (!visible && !isFileInput) continue;
             const text = (el.innerText || el.value || el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("title") || "").trim().replace(/\s+/g, " ").slice(0, 100);
             const item = { idx: interactive.length, tag: el.tagName.toLowerCase(), selector: cssPath(el) };
             if (el.getAttribute("type")) item.type = el.getAttribute("type");
             if (el.getAttribute("role")) item.role = el.getAttribute("role");
             if (el.disabled || el.getAttribute("aria-disabled") === "true") item.disabled = true;
             if (el.isContentEditable) item.contentEditable = true;
+            if (isFileInput) {
+              if (!visible) item.hiddenFileInput = true;
+              const accept = el.getAttribute("accept");
+              if (accept) item.accept = accept;
+              if (el.multiple || el.hasAttribute?.("multiple")) item.multiple = true;
+            }
             if (text) item.text = text;
             if (el.tagName === "A" && el.href) item.href = el.href.slice(0, 200);
             interactive.push(item);
@@ -431,17 +507,33 @@ async function handleHostMessage(msg) {
         target: { tabId: tab.id },
         args: [selector, textMatch, index],
         func: (sel, txt, idx) => {
+          const queryAllDeep = (root, selector, out = [], depth = 0) => {
+            if (!root || depth > 5) return out;
+            try {
+              for (const node of root.querySelectorAll(selector)) out.push(node);
+            } catch {}
+            const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+            for (const node of all) {
+              if (node.shadowRoot) queryAllDeep(node.shadowRoot, selector, out, depth + 1);
+            }
+            return out;
+          };
           let el = null;
           if (sel) {
-            el = document.querySelectorAll(sel)[idx] || null;
+            let list = Array.from(document.querySelectorAll(sel));
+            if (!list.length) list = queryAllDeep(document, sel);
+            el = list[idx] || null;
           } else {
             const low = txt.toLowerCase();
-            const cands = Array.from(document.querySelectorAll('a, button, input[type="submit"], input[type="button"], [role="button"], [role="link"], [role="tab"], label'))
+            const q = 'a, button, input[type="submit"], input[type="button"], [role="button"], [role="link"], [role="tab"], label';
+            const matchText = (nodes) => nodes
               .filter((e) => {
                 const r = e.getBoundingClientRect();
                 return r.width > 2 && r.height > 2 && (e.innerText || e.value || e.getAttribute("aria-label") || "").trim().toLowerCase().includes(low);
               })
               .sort((a, b) => (a.innerText || "").length - (b.innerText || "").length);
+            let cands = matchText(Array.from(document.querySelectorAll(q)));
+            if (!cands.length) cands = matchText(queryAllDeep(document, q));
             el = cands[idx] || null;
           }
           if (!el) return { ok: false, error: "Element not found" };
@@ -470,27 +562,47 @@ async function handleHostMessage(msg) {
       const submit = !!params.submit;
       const clear = params.clear !== false;
       const submitKey = String(params.submitKey || "enter").toLowerCase();
+      const typingMode = ["auto", "paste", "chars"].includes(String(params.typingMode || "auto").toLowerCase())
+        ? String(params.typingMode || "auto").toLowerCase()
+        : "auto";
       if (!selector) throw new Error("Missing selector");
       await logAction("fill", selector);
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [selector, value, submit, clear, submitKey],
-        func: (sel, val, doSubmit, doClear, subKey) => {
-          const el = document.querySelector(sel);
+        args: [selector, value, submit, clear, submitKey, typingMode],
+        func: (sel, val, doSubmit, doClear, subKey, tMode = "auto") => {
+          const queryAllDeep = (root, selector, out = [], depth = 0) => {
+            if (!root || depth > 5) return out;
+            try {
+              for (const node of root.querySelectorAll(selector)) out.push(node);
+            } catch {}
+            const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+            for (const node of all) {
+              if (node.shadowRoot) queryAllDeep(node.shadowRoot, selector, out, depth + 1);
+            }
+            return out;
+          };
+          const el = document.querySelector(sel) || queryAllDeep(document, sel)[0] || null;
           if (!el) return { ok: false, error: "Element not found" };
           el.scrollIntoView?.({ behavior: "instant", block: "center" });
           el.focus?.();
+          try { el.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); } catch {}
+          try { el.dispatchEvent(new FocusEvent("focus", { bubbles: false })); } catch {}
 
-          const readEditableText = () => String(el.innerText ?? el.textContent ?? "").replace(/\r\n/g, "\n");
+          const readEditableText = () => String(el.innerText || el.textContent || "").replace(/\r\n/g, "\n");
           const isEditable = !!el.isContentEditable || el.getAttribute?.("contenteditable") === "true" || el.getAttribute?.("contenteditable") === "";
           let method = "value_setter";
 
           if (isEditable) {
+            const getAnchorNode = () => {
+              const deep = el.querySelector?.("p, span[data-lexical-text], div");
+              return deep || el.firstChild || el;
+            };
             const selectAll = () => {
               const selObj = window.getSelection?.();
               if (!selObj || !document.createRange) return;
               const range = document.createRange();
-              range.selectNodeContents(el);
+              range.selectNodeContents(getAnchorNode());
               selObj.removeAllRanges();
               selObj.addRange(range);
             };
@@ -498,7 +610,7 @@ async function handleHostMessage(msg) {
               const selObj = window.getSelection?.();
               if (!selObj || !document.createRange) return;
               const range = document.createRange();
-              range.selectNodeContents(el);
+              range.selectNodeContents(getAnchorNode());
               range.collapse(false);
               selObj.removeAllRanges();
               selObj.addRange(range);
@@ -513,32 +625,81 @@ async function handleHostMessage(msg) {
               collapseEnd();
             }
 
-            // Tier 1: beforeinput + execCommand('insertText') — Angular/ProseMirror/Slate/Lexical/Google Flow native path
             let inserted = false;
-            try {
-              el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: val }));
-            } catch {}
-            try {
-              if (typeof document.execCommand === "function") {
-                const okExec = document.execCommand("insertText", false, val);
-                const cur = readEditableText();
-                if (okExec && (val === "" || cur.includes(val.slice(0, Math.min(20, val.length))))) {
-                  inserted = true;
-                  method = "execCommand";
-                }
-              }
-            } catch {}
+            const textMatched = () => {
+              const cur = readEditableText();
+              return val === "" || cur.includes(val.slice(0, Math.min(20, val.length)));
+            };
 
-            // Tier 2: synthetic ClipboardEvent('paste') with DataTransfer
+            // Optional chars mode: character-by-character beforeinput + execCommand('insertText') for strict Lexical/Draft.js editors
+            if (tMode === "chars") {
+              let allOk = true;
+              for (const ch of val) {
+                try {
+                  el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: ch }));
+                } catch {}
+                let okCh = false;
+                try {
+                  if (typeof document.execCommand === "function") {
+                    okCh = document.execCommand("insertText", false, ch);
+                  }
+                } catch {}
+                if (!okCh) allOk = false;
+              }
+              if (allOk && textMatched()) {
+                inserted = true;
+                method = "chars";
+              }
+            }
+
+            // Tier 1: beforeinput + execCommand('insertText') — Angular/ProseMirror/Slate/Google Flow native path
+            if (!inserted && tMode !== "paste") {
+              try {
+                el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: val }));
+              } catch {}
+              try {
+                if (typeof document.execCommand === "function") {
+                  const okExec = document.execCommand("insertText", false, val);
+                  if (okExec && textMatched()) {
+                    inserted = true;
+                    method = "execCommand";
+                  }
+                }
+              } catch {}
+            }
+
+            // Tier 2a: Lexical background-tab path — Selection inside deepest <p> + beforeinput(insertFromPaste, dataTransfer)
+            if (!inserted) {
+              try {
+                if (typeof DataTransfer === "function" && typeof InputEvent === "function") {
+                  collapseEnd();
+                  const dt = new DataTransfer();
+                  dt.setData("text/plain", val);
+                  el.dispatchEvent(new InputEvent("beforeinput", {
+                    bubbles: true,
+                    cancelable: true,
+                    inputType: "insertFromPaste",
+                    data: val,
+                    dataTransfer: dt,
+                  }));
+                  if (textMatched()) {
+                    inserted = true;
+                    method = "beforeinput_paste";
+                  }
+                }
+              } catch {}
+            }
+
+            // Tier 2b: synthetic ClipboardEvent('paste') with DataTransfer (Selection anchored inside <p>)
             if (!inserted) {
               try {
                 if (typeof DataTransfer === "function" && typeof ClipboardEvent === "function") {
+                  collapseEnd();
                   const dt = new DataTransfer();
                   dt.setData("text/plain", val);
                   const pasteEv = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
                   el.dispatchEvent(pasteEv);
-                  const cur = readEditableText();
-                  if (val === "" || cur.includes(val.slice(0, Math.min(20, val.length)))) {
+                  if (textMatched()) {
                     inserted = true;
                     method = "paste";
                   }
@@ -595,7 +756,18 @@ async function handleHostMessage(msg) {
             }
           }
 
-          const actualLength = isEditable ? readEditableText().length : String(el.value || "").length;
+          const actualLength = isEditable ? readEditableText().trim().length : String(el.value || "").length;
+          if (isEditable && val.trim().length > 5 && actualLength < 3) {
+            return {
+              ok: false,
+              error: `Editable editor reverted text (actualLength=${actualLength} for length=${val.length})`,
+              tag: el.tagName.toLowerCase(),
+              contentEditable: true,
+              method,
+              length: val.length,
+              actualLength,
+            };
+          }
           return { ok: true, tag: el.tagName.toLowerCase(), contentEditable: isEditable, method, length: val.length, actualLength };
         },
       });
@@ -701,17 +873,33 @@ async function handleHostMessage(msg) {
         target: { tabId: tab.id },
         args: [selector, textMatch, index],
         func: (sel, txt, idx) => {
+          const queryAllDeep = (root, selector, out = [], depth = 0) => {
+            if (!root || depth > 5) return out;
+            try {
+              for (const node of root.querySelectorAll(selector)) out.push(node);
+            } catch {}
+            const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+            for (const node of all) {
+              if (node.shadowRoot) queryAllDeep(node.shadowRoot, selector, out, depth + 1);
+            }
+            return out;
+          };
           let el = null;
           if (sel) {
-            el = document.querySelectorAll(sel)[idx] || null;
+            let list = Array.from(document.querySelectorAll(sel));
+            if (!list.length) list = queryAllDeep(document, sel);
+            el = list[idx] || null;
           } else {
             const low = txt.toLowerCase();
-            const cands = Array.from(document.querySelectorAll('a, button, [role="button"], [role="link"], [role="menuitem"], [role="tab"], li, div'))
+            const q = 'a, button, [role="button"], [role="link"], [role="menuitem"], [role="tab"], li, div';
+            const matchText = (nodes) => nodes
               .filter((e) => {
                 const r = e.getBoundingClientRect();
                 return r.width > 2 && r.height > 2 && (e.innerText || e.getAttribute("aria-label") || "").trim().toLowerCase().includes(low);
               })
               .sort((a, b) => (a.innerText || "").length - (b.innerText || "").length);
+            let cands = matchText(Array.from(document.querySelectorAll(q)));
+            if (!cands.length) cands = matchText(queryAllDeep(document, q));
             el = cands[idx] || null;
           }
           if (!el) return { ok: false, error: "Element not found" };
@@ -742,8 +930,19 @@ async function handleHostMessage(msg) {
         target: { tabId: tab.id },
         args: [y, mode, selector],
         func: (dy, m, sel) => {
+          const queryAllDeep = (root, selector, out = [], depth = 0) => {
+            if (!root || depth > 5) return out;
+            try {
+              for (const node of root.querySelectorAll(selector)) out.push(node);
+            } catch {}
+            const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+            for (const node of all) {
+              if (node.shadowRoot) queryAllDeep(node.shadowRoot, selector, out, depth + 1);
+            }
+            return out;
+          };
           if (sel) {
-            const el = document.querySelector(sel);
+            const el = document.querySelector(sel) || queryAllDeep(document, sel)[0] || null;
             if (!el) return { ok: false, error: "Element not found" };
             el.scrollIntoView({ behavior: "instant", block: "center" });
             return { ok: true, scrolledTo: sel, scrollY: window.scrollY, scrollHeight: document.body.scrollHeight };
@@ -805,6 +1004,177 @@ async function handleHostMessage(msg) {
       const quality = Math.min(Math.max(Number(params.quality || 82), 20), 100);
       const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format, quality });
       return reply({ tabId: tab.id, format, dataUrl });
+    }
+
+    case "upload_begin": {
+      sweepUploadSessions();
+      const uploadId = String(params.uploadId || "").trim();
+      const files = Array.isArray(params.files) ? params.files : [];
+      if (!uploadId) throw new Error("Missing uploadId");
+      if (!files.length) throw new Error("Missing files metadata");
+      const totalBytes = files.reduce((sum, f) => sum + Math.max(0, Number(f.size || 0)), 0);
+      if (getUploadTotalBytes() + totalBytes > UPLOAD_MAX_TOTAL_BYTES) {
+        throw new Error("Upload session memory cap exceeded (100 MB)");
+      }
+      uploadSessions.set(uploadId, {
+        uploadId,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        totalBytes,
+        files: files.map((f) => ({
+          name: String(f.name || "file"),
+          mimeType: String(f.mimeType || "application/octet-stream"),
+          size: Math.max(0, Number(f.size || 0)),
+          expectedChunks: Math.max(0, Number(f.chunks || 0)),
+          chunks: new Array(Math.max(0, Number(f.chunks || 0))),
+        })),
+      });
+      return reply({ uploadId, files: files.length, totalBytes });
+    }
+
+    case "upload_chunk": {
+      sweepUploadSessions();
+      const uploadId = String(params.uploadId || "").trim();
+      const sess = uploadSessions.get(uploadId);
+      if (!sess) throw new Error("Upload session not found or expired");
+      const fileIdx = Number(params.fileIdx);
+      const chunkIdx = Number(params.chunkIdx);
+      const b64 = params.b64;
+      if (!Number.isInteger(fileIdx) || fileIdx < 0 || fileIdx >= sess.files.length) {
+        throw new Error("Invalid fileIdx");
+      }
+      const fileEntry = sess.files[fileIdx];
+      if (!Number.isInteger(chunkIdx) || chunkIdx < 0 || chunkIdx >= fileEntry.expectedChunks) {
+        throw new Error("Invalid chunkIdx");
+      }
+      if (typeof b64 !== "string") throw new Error("Invalid chunk payload");
+      fileEntry.chunks[chunkIdx] = b64;
+      sess.updatedAt = Date.now();
+      return reply({ uploadId, fileIdx, chunkIdx });
+    }
+
+    case "upload_abort": {
+      const uploadId = String(params.uploadId || "").trim();
+      const aborted = uploadSessions.delete(uploadId);
+      return reply({ uploadId, aborted });
+    }
+
+    case "upload_commit": {
+      sweepUploadSessions();
+      const uploadId = String(params.uploadId || "").trim();
+      const sess = uploadSessions.get(uploadId);
+      if (!sess) throw new Error("Upload session not found or expired");
+      try {
+        for (let fi = 0; fi < sess.files.length; fi++) {
+          const f = sess.files[fi];
+          for (let ci = 0; ci < f.expectedChunks; ci++) {
+            if (typeof f.chunks[ci] !== "string") {
+              throw new Error(`Missing chunk ${ci} for file ${f.name}`);
+            }
+          }
+        }
+        const tab = await resolveTab(params.tabId);
+        const selector = String(params.selector || 'input[type="file"]');
+        const index = Number(params.index || 0);
+        const dispatchDrop = !!params.dispatchDrop;
+        await logAction("upload_file", `${sess.files.map((f) => f.name).join(", ")} -> ${selector}`);
+        const payloadFiles = sess.files.map((f) => ({
+          name: f.name,
+          mimeType: f.mimeType,
+          size: f.size,
+          chunks: f.chunks,
+        }));
+        const [{ result }] = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          args: [selector, index, dispatchDrop, payloadFiles],
+          func: (sel, idx, forceDrop, filesData) => {
+            const queryAllDeep = (root, selectorStr, out = [], depth = 0) => {
+              if (!root || depth > 5) return out;
+              try {
+                for (const node of root.querySelectorAll(selectorStr)) out.push(node);
+              } catch {}
+              const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+              for (const node of all) {
+                if (node.shadowRoot) queryAllDeep(node.shadowRoot, selectorStr, out, depth + 1);
+              }
+              return out;
+            };
+            let matches = [];
+            try {
+              matches = Array.from(document.querySelectorAll(sel));
+            } catch {}
+            if (!matches.length) matches = queryAllDeep(document, sel);
+            const target = matches[idx] || null;
+            if (!target) return { ok: false, error: "Upload target element not found" };
+
+            const decodeChunks = (b64Chunks) => {
+              const parts = [];
+              let total = 0;
+              for (const b64 of b64Chunks) {
+                const bin = atob(b64);
+                const arr = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+                parts.push(arr);
+                total += arr.length;
+              }
+              const out = new Uint8Array(total);
+              let offset = 0;
+              for (const p of parts) {
+                out.set(p, offset);
+                offset += p.length;
+              }
+              return out;
+            };
+
+            const dt = new DataTransfer();
+            const createdFiles = [];
+            for (const f of filesData) {
+              const bytes = decodeChunks(f.chunks || []);
+              const file = new File([bytes], f.name, {
+                type: f.mimeType || "application/octet-stream",
+                lastModified: Date.now(),
+              });
+              dt.items.add(file);
+              createdFiles.push({ name: file.name, size: file.size, type: file.type });
+            }
+
+            const isFileInput =
+              target.tagName === "INPUT" &&
+              (target.type || target.getAttribute?.("type") || "").toLowerCase() === "file";
+            let usedDrop = false;
+
+            if (isFileInput) {
+              target.files = dt.files;
+              target.dispatchEvent(new Event("input", { bubbles: true }));
+              target.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+
+            if (forceDrop || !isFileInput) {
+              usedDrop = true;
+              for (const evType of ["dragenter", "dragover", "drop"]) {
+                const ev = new DragEvent(evType, {
+                  bubbles: true,
+                  cancelable: true,
+                  dataTransfer: dt,
+                });
+                target.dispatchEvent(ev);
+              }
+            }
+
+            return {
+              ok: true,
+              count: createdFiles.length,
+              files: createdFiles,
+              targetTag: (target.tagName || "").toLowerCase(),
+              usedDrop,
+            };
+          },
+        });
+        if (!result?.ok) throw new Error(result?.error || "upload_commit failed");
+        return reply(result);
+      } finally {
+        uploadSessions.delete(uploadId);
+      }
     }
 
     default:

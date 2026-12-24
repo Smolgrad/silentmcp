@@ -70,6 +70,99 @@ function callExt(action, params = {}, timeoutMs = 25000) {
   });
 }
 
+const UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
+const UPLOAD_CHUNK_BYTES = 450 * 1024;
+const MIME_BY_EXT = {
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  gif: "image/gif",
+  svg: "image/svg+xml",
+  pdf: "application/pdf",
+  txt: "text/plain",
+  csv: "text/csv",
+  json: "application/json",
+};
+
+function detectMimeType(filePath) {
+  const ext = path.extname(filePath).slice(1).toLowerCase();
+  return MIME_BY_EXT[ext] || "application/octet-stream";
+}
+
+async function handleUploadFile(params = {}) {
+  const rawPaths = Array.isArray(params.filePaths) && params.filePaths.length > 0
+    ? params.filePaths
+    : (typeof params.filePath === "string" && params.filePath.trim() ? [params.filePath] : []);
+  if (!rawPaths.length) return { ok: false, error: "Provide filePath or filePaths" };
+
+  const files = [];
+  let totalBytes = 0;
+  for (const p of rawPaths) {
+    const resolved = path.resolve(String(p));
+    let st;
+    try {
+      st = fs.statSync(resolved);
+    } catch {
+      return { ok: false, error: `File not found: ${resolved}` };
+    }
+    if (!st.isFile()) return { ok: false, error: `Not a regular file: ${resolved}` };
+    totalBytes += st.size;
+    if (totalBytes > UPLOAD_MAX_BYTES) {
+      return { ok: false, error: `Total upload size exceeds 50 MB limit (${totalBytes} bytes)` };
+    }
+    const buf = fs.readFileSync(resolved);
+    const chunks = buf.length === 0 ? 0 : Math.ceil(buf.length / UPLOAD_CHUNK_BYTES);
+    files.push({
+      name: path.basename(resolved),
+      mimeType: detectMimeType(resolved),
+      size: buf.length,
+      chunks,
+      buf,
+    });
+  }
+
+  const uploadId = `up_${seq++}_${Date.now()}`;
+  let begun = false;
+  try {
+    const beginRes = await callExt("upload_begin", {
+      uploadId,
+      files: files.map(({ name, mimeType, size, chunks }) => ({ name, mimeType, size, chunks })),
+    });
+    if (!beginRes?.ok) throw new Error(beginRes?.error || "upload_begin failed");
+    begun = true;
+
+    for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
+      const f = files[fileIdx];
+      for (let chunkIdx = 0; chunkIdx < f.chunks; chunkIdx++) {
+        const start = chunkIdx * UPLOAD_CHUNK_BYTES;
+        const end = Math.min(start + UPLOAD_CHUNK_BYTES, f.buf.length);
+        const b64 = f.buf.subarray(start, end).toString("base64");
+        const chunkRes = await callExt("upload_chunk", { uploadId, fileIdx, chunkIdx, b64 });
+        if (!chunkRes?.ok) throw new Error(chunkRes?.error || `upload_chunk failed (${fileIdx}:${chunkIdx})`);
+      }
+    }
+
+    const commitRes = await callExt("upload_commit", {
+      uploadId,
+      tabId: params.tabId,
+      selector: params.selector || 'input[type="file"]',
+      index: Number(params.index || 0),
+      dispatchDrop: !!params.dispatchDrop,
+    }, 45000);
+    if (!commitRes?.ok) throw new Error(commitRes?.error || "upload_commit failed");
+    return commitRes;
+  } catch (e) {
+    if (begun) {
+      try { await callExt("upload_abort", { uploadId }, 5000); } catch {}
+    }
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
+
 function sendJson(res, code, body) {
   const raw = JSON.stringify(body);
   res.writeHead(code, { "content-type": "application/json", "content-length": Buffer.byteLength(raw) });
@@ -87,6 +180,9 @@ const server = http.createServer((req, res) => {
     req.on("end", async () => {
       try {
         const b = JSON.parse(raw || "{}");
+        if (b.action === "upload_file") {
+          return sendJson(res, 200, await handleUploadFile(b.params || {}));
+        }
         sendJson(res, 200, await callExt(b.action, b.params || {}, Number(b.timeoutMs || 25000)));
       } catch (e) { sendJson(res, 500, { ok: false, error: String(e.message || e) }); }
     });

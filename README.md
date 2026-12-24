@@ -7,6 +7,12 @@ Connect local AI agents (**Antigravity, Claude Code, Cursor, Codex, OpenClaw**, 
 - **100% Local & Private:** Communicates strictly over `127.0.0.1` with a `0600` per-machine token. Zero telemetry, zero external servers.
 - **Built-in User Control:** One-click Master Pause toggle, live activity log, pinned-tab protection, and customizable Domain Blocklist.
 
+## What's New in v1.4.0
+- **Background File Upload (`silentmcp_upload_file` — MCP tool #17):** Upload local files (up to 50 MB) directly to `<input type="file">` or drag-and-drop zones with zero OS file picker and zero focus steal, using automatic 450 KB chunked Native Messaging (`upload_begin` → `upload_chunk` → `upload_commit` / `upload_abort`) and in-page `DataTransfer` + `File` injection.
+- **Hidden File Input Discovery & Deep Shadow DOM Fallback:** `read_page` now surfaces hidden `<input type="file">` elements (`hiddenFileInput: true`, `accept`, `multiple`), and `click`, `hover`, `scroll`, and `fill` automatically fall back to open Shadow DOM traversal (`queryAllDeep`).
+- **Lexical / Draft.js Background-Tab `fill` & `typing_mode`:** Anchors `Selection` inside Lexical's deepest `<p>` child, dispatches `FocusEvent` + `beforeinput(insertFromPaste, dataTransfer)` + `ClipboardEvent('paste')`, supports `auto`/`paste`/`chars` modes, and honestly returns `ok: false` if a controlled editor reverts inserted text.
+- **Semantic Dialog-Aware Selectors in `read_page`:** Generates unique `[role="dialog"] [role="textbox"][contenteditable="true"]` / `[aria-label]` selectors instead of fragile bare `div > div:nth-of-type(...)` paths.
+
 ## What's New in v1.3.0
 - **16 Declarative MCP Tools:** Exposes `silentmcp_hover`, `silentmcp_scroll` (with CSS selector support), `silentmcp_wait_for` (including `gone: true` to wait until loaders disappear), `silentmcp_navigate`, `silentmcp_close_tab`, and `silentmcp_capture_tab` over JSON-RPC stdio.
 - **Open Shadow DOM Inspection:** `read_page` now traverses open Shadow DOM roots (depth 5) so modern Web Components (Google Flow, Angular Material, Meta Business Suite) surface buttons and inputs cleanly.
