@@ -4,7 +4,7 @@
 const DEFAULT_HOST = "dev.silentmcp.bridge";
 const ALARM_NAME = "silentmcp-keepalive";
 const UPDATE_ALARM_NAME = "silentmcp-autoupdate";
-const VERSION = "1.4.2";
+const VERSION = "1.5.0";
 
 const UPLOAD_TTL_MS = 60_000;
 const UPLOAD_MAX_TOTAL_BYTES = 100 * 1024 * 1024;
@@ -816,16 +816,39 @@ async function handleHostMessage(msg) {
       const metaKey = !!params.metaKey;
       const shiftKey = !!params.shiftKey;
       const altKey = !!params.altKey;
-      await logAction("press_key", key);
+      const repeat = Math.min(Math.max(1, Number(params.repeat || 1)), 20);
+      await logAction("press_key", repeat > 1 ? `${key} x${repeat}` : key);
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [key, selector, ctrlKey, metaKey, shiftKey, altKey],
-        func: (k, sel, ctrl, meta, shift, alt) => {
-          const el = sel ? document.querySelector(sel) : (document.activeElement || document.body);
+        args: [key, selector, ctrlKey, metaKey, shiftKey, altKey, repeat],
+        func: async (k, sel, ctrl, meta, shift, alt, times) => {
+          const queryAllDeep = (root, selectorStr, out = [], depth = 0) => {
+            if (!root || depth > 5) return out;
+            try {
+              for (const node of root.querySelectorAll(selectorStr)) out.push(node);
+            } catch {}
+            const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+            for (const node of all) {
+              if (node.shadowRoot) queryAllDeep(node.shadowRoot, selectorStr, out, depth + 1);
+            }
+            return out;
+          };
+          const el = sel
+            ? (document.querySelector(sel) || queryAllDeep(document, sel)[0] || null)
+            : (document.activeElement || document.body);
           if (!el) return { ok: false, error: "Target element not found" };
           el.focus?.();
-          const codeMap = { Enter: "Enter", Escape: "Escape", Tab: "Tab", Backspace: "Backspace", Space: "Space", " ": "Space" };
-          const keyCodeMap = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, " ": 32, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39 };
+          const codeMap = {
+            Enter: "Enter", Escape: "Escape", Tab: "Tab", Backspace: "Backspace",
+            Delete: "Delete", Space: "Space", " ": "Space",
+            ArrowDown: "ArrowDown", ArrowUp: "ArrowUp", ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight",
+            Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown",
+          };
+          const keyCodeMap = {
+            Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Delete: 46, " ": 32, Space: 32,
+            ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+            Home: 36, End: 35, PageUp: 33, PageDown: 34,
+          };
           const opts = {
             key: k,
             code: codeMap[k] || k,
@@ -838,10 +861,13 @@ async function handleHostMessage(msg) {
             shiftKey: shift,
             altKey: alt,
           };
-          el.dispatchEvent(new KeyboardEvent("keydown", opts));
-          if (k === "Enter" || k.length === 1) el.dispatchEvent(new KeyboardEvent("keypress", opts));
-          el.dispatchEvent(new KeyboardEvent("keyup", opts));
-          return { ok: true, key: k, tag: (el.tagName || "").toLowerCase() };
+          for (let i = 0; i < times; i += 1) {
+            el.dispatchEvent(new KeyboardEvent("keydown", opts));
+            if (k === "Enter" || k.length === 1) el.dispatchEvent(new KeyboardEvent("keypress", opts));
+            el.dispatchEvent(new KeyboardEvent("keyup", opts));
+            if (i + 1 < times) await new Promise((r) => setTimeout(r, 25));
+          }
+          return { ok: true, key: k, repeat: times, tag: (el.tagName || "").toLowerCase() };
         },
       });
       if (!result?.ok) throw new Error(result?.error || "press_key failed");
@@ -851,26 +877,194 @@ async function handleHostMessage(msg) {
     case "select_option": {
       const tab = await resolveTab(params.tabId);
       const selector = String(params.selector || "");
-      const value = params.value !== undefined ? String(params.value) : null;
-      const label = params.label !== undefined ? String(params.label) : null;
+      const value = params.value !== undefined && params.value !== null ? String(params.value) : null;
+      const label = params.label !== undefined && params.label !== null
+        ? String(params.label)
+        : (params.text !== undefined && params.text !== null ? String(params.text) : null);
+      const timeoutMs = Math.min(Math.max(200, Number(params.timeoutMs || 1500)), 5000);
       if (!selector || (value === null && label === null)) throw new Error("Provide selector and value or label");
       await logAction("select_option", selector);
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [selector, value, label],
-        func: (sel, val, lbl) => {
-          const el = document.querySelector(sel);
-          if (!el || el.tagName !== "SELECT") return { ok: false, error: "Select element not found" };
-          const opts = Array.from(el.options || []);
-          const target = opts.find((o) => (val !== null ? o.value === val : o.text.trim().toLowerCase() === lbl.trim().toLowerCase()));
-          if (!target) return { ok: false, error: "Option not found" };
-          el.value = target.value;
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-          return { ok: true, value: target.value, label: target.text.trim() };
+        args: [selector, value, label, timeoutMs],
+        func: async (sel, val, lbl, waitMs) => {
+          const queryAllDeep = (root, selectorStr, out = [], depth = 0) => {
+            if (!root || depth > 5) return out;
+            try {
+              for (const node of root.querySelectorAll(selectorStr)) out.push(node);
+            } catch {}
+            const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+            for (const node of all) {
+              if (node.shadowRoot) queryAllDeep(node.shadowRoot, selectorStr, out, depth + 1);
+            }
+            return out;
+          };
+          const el = document.querySelector(sel) || queryAllDeep(document, sel)[0] || null;
+          if (!el) return { ok: false, error: "Select element not found" };
+
+          // Mode 1: Native <select>
+          if (el.tagName === "SELECT") {
+            const opts = Array.from(el.options || []);
+            const needle = lbl !== null ? lbl.trim().toLowerCase() : null;
+            let target = opts.find((o) =>
+              val !== null ? o.value === val : o.text.trim().toLowerCase() === needle
+            );
+            if (!target && needle) {
+              target = opts.find((o) => o.text.trim().toLowerCase().includes(needle));
+            }
+            if (!target) return { ok: false, error: "Option not found" };
+            el.value = target.value;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            return { ok: true, mode: "native_select", value: target.value, label: target.text.trim() };
+          }
+
+          // Mode 2: Custom SPA / Portal dropdown ([role="combobox"], input autocomplete, custom button)
+          el.scrollIntoView?.({ behavior: "instant", block: "center" });
+          el.focus?.();
+          try {
+            el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+            el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+            el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true }));
+            el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+          } catch {}
+          el.click?.();
+
+          const optionQuery = '[role="listbox"] [role="option"], [role="option"], [role="menu"] [role="menuitem"], [role="menuitemradio"], tp-yt-paper-item, ytd-menu-service-item-renderer, li[data-value]';
+          const needle = (lbl !== null ? lbl : val || "").trim().toLowerCase();
+          const findPortalOption = () => {
+            const nodes = queryAllDeep(document, optionQuery);
+            const readTxt = (n) => (n.innerText || n.textContent || n.getAttribute?.("aria-label") || "").trim();
+            let hit = nodes.find((n) => {
+              const dv = (n.getAttribute?.("data-value") || n.getAttribute?.("value") || "").trim().toLowerCase();
+              const tx = readTxt(n).toLowerCase();
+              return (val !== null && dv === val.trim().toLowerCase()) || tx === needle;
+            });
+            if (!hit && needle) {
+              hit = nodes.find((n) => readTxt(n).toLowerCase().includes(needle));
+            }
+            return hit || null;
+          };
+
+          const started = Date.now();
+          let optEl = findPortalOption();
+          while (!optEl && Date.now() - started < waitMs) {
+            await new Promise((r) => setTimeout(r, 60));
+            optEl = findPortalOption();
+          }
+          if (!optEl) return { ok: false, error: "Portal option not found" };
+
+          optEl.scrollIntoView?.({ behavior: "instant", block: "center" });
+          try {
+            optEl.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+            optEl.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+            optEl.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true }));
+            optEl.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+          } catch {}
+          optEl.click?.();
+          return {
+            ok: true,
+            mode: "portal_dropdown",
+            value: optEl.getAttribute?.("data-value") || optEl.getAttribute?.("value") || "",
+            label: (optEl.innerText || optEl.textContent || "").trim().slice(0, 120),
+          };
         },
       });
       if (!result?.ok) throw new Error(result?.error || "select_option failed");
+      return reply(result);
+    }
+
+    case "read_links": {
+      const tab = await resolveTab(params.tabId);
+      const hrefIncludes = params.hrefIncludes ? String(params.hrefIncludes).toLowerCase() : "";
+      const textIncludes = params.textIncludes ? String(params.textIncludes).toLowerCase() : "";
+      const limit = Math.min(Math.max(1, Number(params.limit || 150)), 400);
+      await logAction("read_links", hrefIncludes || textIncludes || tab.url || "");
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [hrefIncludes, textIncludes, limit],
+        func: (hrefSub, textSub, maxLinks) => {
+          const queryAllDeep = (root, selectorStr, out = [], depth = 0) => {
+            if (!root || depth > 5) return out;
+            try {
+              for (const node of root.querySelectorAll(selectorStr)) out.push(node);
+            } catch {}
+            const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+            for (const node of all) {
+              if (node.shadowRoot) queryAllDeep(node.shadowRoot, selectorStr, out, depth + 1);
+            }
+            return out;
+          };
+          const seen = new Set();
+          const links = [];
+          const nodes = queryAllDeep(document, 'a[href], [role="link"][href], [data-href]');
+          for (const el of nodes) {
+            if (links.length >= maxLinks) break;
+            const rawHref = el.href || el.getAttribute?.("href") || el.getAttribute?.("data-href") || "";
+            if (!rawHref || rawHref.startsWith("javascript:")) continue;
+            const text = (el.innerText || el.textContent || el.getAttribute?.("aria-label") || el.getAttribute?.("title") || "").trim().replace(/\s+/g, " ").slice(0, 140);
+            if (hrefSub && !rawHref.toLowerCase().includes(hrefSub)) continue;
+            if (textSub && !text.toLowerCase().includes(textSub)) continue;
+            const key = `${rawHref}|${text}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            links.push({ href: rawHref.slice(0, 500), text });
+          }
+          return { url: location.href, count: links.length, links };
+        },
+      });
+      return reply(result);
+    }
+
+    case "read_table": {
+      const tab = await resolveTab(params.tabId);
+      const selector = params.selector ? String(params.selector) : "";
+      const limit = Math.min(Math.max(1, Number(params.limit || 100)), 300);
+      await logAction("read_table", selector || tab.url || "");
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [selector, limit],
+        func: (sel, maxRows) => {
+          const queryAllDeep = (root, selectorStr, out = [], depth = 0) => {
+            if (!root || depth > 5) return out;
+            try {
+              for (const node of root.querySelectorAll(selectorStr)) out.push(node);
+            } catch {}
+            const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+            for (const node of all) {
+              if (node.shadowRoot) queryAllDeep(node.shadowRoot, selectorStr, out, depth + 1);
+            }
+            return out;
+          };
+          const tableQ = sel || 'table, [role="table"], [role="grid"]';
+          const tables = queryAllDeep(document, tableQ);
+          if (!tables.length) return { ok: false, error: "Table or grid not found", tablesCount: 0, headers: [], rows: [] };
+          const tbl = tables[0];
+          const isNative = tbl.tagName === "TABLE";
+          const headerNodes = isNative
+            ? Array.from(tbl.querySelectorAll("thead th, tr:first-child th"))
+            : Array.from(tbl.querySelectorAll('[role="columnheader"]'));
+          const headers = headerNodes.map((h) => (h.innerText || h.textContent || "").trim().replace(/\s+/g, " ").slice(0, 80));
+
+          const rowNodes = isNative
+            ? Array.from(tbl.querySelectorAll("tbody tr, tr")).filter((tr) => tr.querySelectorAll("td").length > 0)
+            : Array.from(tbl.querySelectorAll('[role="row"]')).filter((r) => r.querySelectorAll('[role="cell"], [role="gridcell"]').length > 0);
+
+          const rows = [];
+          for (const r of rowNodes.slice(0, maxRows)) {
+            const cellNodes = isNative
+              ? Array.from(r.querySelectorAll("td"))
+              : Array.from(r.querySelectorAll('[role="cell"], [role="gridcell"]'));
+            const cells = cellNodes.map((c) => (c.innerText || c.textContent || "").trim().replace(/\s+/g, " ").slice(0, 200));
+            const rowLinks = Array.from(r.querySelectorAll("a[href]"))
+              .map((a) => ({ href: (a.href || a.getAttribute("href") || "").slice(0, 400), text: (a.innerText || a.textContent || "").trim().slice(0, 100) }))
+              .filter((x) => x.href && !x.href.startsWith("javascript:"));
+            rows.push(rowLinks.length ? { cells, links: rowLinks } : { cells });
+          }
+          return { ok: true, url: location.href, tablesCount: tables.length, headers, rowCount: rows.length, rows };
+        },
+      });
+      if (result && result.ok === false) throw new Error(result.error || "read_table failed");
       return reply(result);
     }
 
@@ -995,22 +1189,54 @@ async function handleHostMessage(msg) {
       const tab = await resolveTab(params.tabId);
       const selector = params.selector ? String(params.selector) : "";
       const text = params.text ? String(params.text) : "";
+      const urlIncludes = params.urlIncludes ? String(params.urlIncludes) : "";
       const gone = Boolean(params.gone);
+      const visibleOnly = Boolean(params.visible);
       const timeoutMs = Math.min(Number(params.timeoutMs || 15000), 45000);
-      if (!selector && !text) throw new Error("Provide selector or text");
-      await logAction("wait_for", `${gone ? "gone:" : ""}${selector || text}`);
+      if (!selector && !text && !urlIncludes) throw new Error("Provide selector, text, or urlIncludes");
+      await logAction("wait_for", `${gone ? "gone:" : ""}${selector || text || urlIncludes}`);
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [selector, text, timeoutMs, gone],
-        func: (sel, txt, timeout, waitGone) => new Promise((resolve) => {
+        args: [selector, text, urlIncludes, timeoutMs, gone, visibleOnly],
+        func: (sel, txt, urlSub, timeout, waitGone, requireVis) => {
+          return new Promise((resolve) => {
+          const queryAllDeep = (root, selectorStr, out = [], depth = 0) => {
+            if (!root || depth > 5) return out;
+            try {
+              for (const node of root.querySelectorAll(selectorStr)) out.push(node);
+            } catch {}
+            const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+            for (const node of all) {
+              if (node.shadowRoot) queryAllDeep(node.shadowRoot, selectorStr, out, depth + 1);
+            }
+            return out;
+          };
+          const isVis = (el) => {
+            if (!el) return false;
+            try {
+              const st = getComputedStyle(el);
+              if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+              const r = el.getBoundingClientRect();
+              return r.width > 1 && r.height > 1;
+            } catch {
+              return true;
+            }
+          };
           const isPresent = () => {
-            if (sel && document.querySelector(sel)) return true;
-            if (txt && (document.body?.innerText || "").includes(txt)) return true;
-            return false;
+            if (urlSub && !String(location.href || "").includes(urlSub)) return false;
+            if (sel) {
+              const found = queryAllDeep(document, sel);
+              const okSel = requireVis ? found.some(isVis) : found.length > 0;
+              if (!okSel) return false;
+            }
+            if (txt && !(document.body?.innerText || "").includes(txt)) return false;
+            return true;
           };
           const check = () => {
             const present = isPresent();
-            if (waitGone ? !present : present) return { found: !waitGone, gone: waitGone, matched: sel || txt };
+            if (waitGone ? !present : present) {
+              return { found: !waitGone, gone: waitGone, matched: sel || txt || urlSub, url: location.href };
+            }
             return null;
           };
           const hit = check();
@@ -1019,9 +1245,10 @@ async function handleHostMessage(msg) {
           const iv = setInterval(() => {
             const h = check();
             if (h) { clearInterval(iv); resolve({ ...h, elapsedMs: Date.now() - started }); }
-            else if (Date.now() - started >= timeout) { clearInterval(iv); resolve({ found: false, gone: false, timeout: true, elapsedMs: Date.now() - started }); }
-          }, 250);
-        }),
+            else if (Date.now() - started >= timeout) { clearInterval(iv); resolve({ found: false, gone: false, timeout: true, url: location.href, elapsedMs: Date.now() - started }); }
+          }, 200);
+          });
+        },
       });
       return reply(result);
     }

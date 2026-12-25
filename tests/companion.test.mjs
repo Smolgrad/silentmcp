@@ -133,14 +133,14 @@ function attachNativeReader(stream, onMessage) {
   });
 }
 
-test('extension manifest v3 is v1.4.2 without debugger or eval', () => {
+test('extension manifest v3 is v1.5.0 without debugger or eval', () => {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '1.4.2');
+  assert.equal(manifest.version, '1.5.0');
   assert.ok(!manifest.permissions.includes('debugger'), 'Must never request chrome.debugger');
   assert.ok(manifest.permissions.includes('nativeMessaging'));
   const rawBg = fs.readFileSync(bgPath, 'utf8');
-  assert.ok(rawBg.includes('const VERSION = "1.4.2"'));
+  assert.ok(rawBg.includes('const VERSION = "1.5.0"'));
   assert.ok(rawBg.includes('[role="menuitem"]'));
   assert.ok(rawBg.includes('[role="menuitemradio"]'));
   assert.ok(rawBg.includes('[role="option"]'));
@@ -374,7 +374,7 @@ test('in-page upload_commit assigns DataTransfer File to input[type="file"] (Sha
   assert.equal(dropEvents[2].dataTransfer.files[0].name, 'thumb.png');
 });
 
-test('silentmcp-mcp v1.4.0 exposes all 17 declarative tools over JSON-RPC stdio', async () => {
+test('silentmcp-mcp v1.5.0 exposes all 19 declarative tools over JSON-RPC stdio', async () => {
   const proc = spawn(process.execPath, [mcpScript], { stdio: ['pipe', 'pipe', 'pipe'] });
   const lines = [];
   let buf = '';
@@ -396,15 +396,16 @@ test('silentmcp-mcp v1.4.0 exposes all 17 declarative tools over JSON-RPC stdio'
   await new Promise((resolve) => proc.on('close', resolve));
   assert.equal(lines.length, 3);
   assert.equal(lines[0].result.serverInfo.name, 'silentmcp');
-  assert.equal(lines[0].result.serverInfo.version, '1.4.2');
+  assert.equal(lines[0].result.serverInfo.version, '1.5.0');
   const tools = lines[1].result.tools;
   const toolNames = tools.map((t) => t.name);
-  assert.equal(toolNames.length, 17);
+  assert.equal(toolNames.length, 19);
   for (const req of [
     'silentmcp_tabs', 'silentmcp_open', 'silentmcp_navigate', 'silentmcp_close_tab',
     'silentmcp_read', 'silentmcp_click', 'silentmcp_hover', 'silentmcp_scroll',
     'silentmcp_wait_for', 'silentmcp_capture_tab', 'silentmcp_fill', 'silentmcp_press_key',
-    'silentmcp_select_option', 'silentmcp_get_meta', 'silentmcp_check_update', 'silentmcp_extract',
+    'silentmcp_select_option', 'silentmcp_read_links', 'silentmcp_read_table',
+    'silentmcp_get_meta', 'silentmcp_check_update', 'silentmcp_extract',
     'silentmcp_upload_file',
   ]) {
     assert.ok(toolNames.includes(req), `Missing MCP tool: ${req}`);
@@ -428,7 +429,14 @@ test('silentmcp-host enforces per-machine token and answers /health cleanly', as
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 
-  await new Promise((r) => setTimeout(r, 300));
+  // Wait reliably for the host HTTP server to start listening (eliminates flakiness under high VM load)
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      const probe = await fetch(`http://127.0.0.1:${port}/health`);
+      if (probe.ok) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 80));
+  }
   try {
     const r401 = await fetch(`http://127.0.0.1:${port}/health`);
     assert.equal(r401.status, 401, 'Missing token must return 401');
@@ -496,7 +504,14 @@ test('silentmcp-host chunks >500 KB upload_file under 900 KB per native message,
     }
   });
 
-  await new Promise((r) => setTimeout(r, 300));
+  // Wait reliably for the host HTTP server to start listening (eliminates flakiness under high VM load)
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      const probe = await fetch(`http://127.0.0.1:${port}/health`);
+      if (probe.ok) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 80));
+  }
   try {
     proc.stdin.write(encodeNativeMsg({ type: 'hello', version: '1.4.0', extensionId: 'testext' }));
     await new Promise((r) => setTimeout(r, 100));
@@ -765,4 +780,181 @@ test('fill supports index parameter to target the N-th matching input or textbox
   assert.equal(res.ok, true);
   assert.equal(first.value, '');
   assert.equal(second.value, 'Second field value');
+});
+
+test('v1.5.0 press_key dispatches repeated ArrowDown + keyCode and finds Shadow DOM target', async () => {
+  const fnSrc = extractCaseFunc('press_key', 'k, sel, ctrl, meta, shift, alt, times', true);
+  const dispatched = [];
+  const shadowInput = {
+    tagName: 'INPUT',
+    focus() { dispatched.push('focus'); },
+    dispatchEvent(ev) { dispatched.push(`${ev.type}:${ev.key}:${ev.keyCode}`); return true; },
+  };
+  const hostEl = {
+    shadowRoot: {
+      querySelectorAll: (s) => (s === '#cat-input' ? [shadowInput] : []),
+    },
+  };
+  class FakeKeyEv { constructor(type, opts = {}) { this.type = type; Object.assign(this, opts); } }
+  const ctx = {
+    document: {
+      querySelector: () => null,
+      querySelectorAll: (s) => (s === '*' ? [hostEl] : []),
+    },
+    KeyboardEvent: FakeKeyEv,
+    setTimeout,
+  };
+  const fn = vm.runInNewContext(fnSrc, ctx);
+  const res = await fn('ArrowDown', '#cat-input', false, false, false, false, 3);
+  assert.equal(res.ok, true);
+  assert.equal(res.repeat, 3);
+  assert.equal(dispatched.filter((x) => x === 'keydown:ArrowDown:40').length, 3);
+  assert.equal(dispatched.filter((x) => x === 'keyup:ArrowDown:40').length, 3);
+});
+
+test('v1.5.0 select_option handles BOTH native <select> and custom SPA portal dropdowns', async () => {
+  const fnSrc = extractCaseFunc('select_option', 'sel, val, lbl, waitMs', true);
+  class FakeEv { constructor(type, opts = {}) { this.type = type; Object.assign(this, opts); } }
+
+  // 1) Native <select>
+  const nativeEvents = [];
+  const nativeSelect = {
+    tagName: 'SELECT',
+    value: 'games',
+    options: [
+      { value: 'games', text: 'Games' },
+      { value: 'lifestyle', text: 'Lifestyle & Wellness' },
+    ],
+    dispatchEvent(ev) { nativeEvents.push(ev.type); return true; },
+  };
+  const fn1 = vm.runInNewContext(fnSrc, {
+    document: { querySelector: () => nativeSelect, querySelectorAll: () => [] },
+    Event: FakeEv, PointerEvent: FakeEv, MouseEvent: FakeEv, setTimeout, Date,
+  });
+  const r1 = await fn1('#cat', null, 'Lifestyle', 500);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.mode, 'native_select');
+  assert.equal(nativeSelect.value, 'lifestyle');
+  assert.deepEqual(nativeEvents, ['input', 'change']);
+
+  // 2) Custom SPA Portal dropdown ([role="listbox"] [role="option"] appears asynchronously after click)
+  let portalOpen = false;
+  let optionClicked = false;
+  const portalOption = {
+    innerText: 'Lifestyle',
+    getAttribute: (a) => (a === 'data-value' ? 'cat_life' : null),
+    scrollIntoView() {},
+    dispatchEvent() { return true; },
+    click() { optionClicked = true; },
+  };
+  const triggerInput = {
+    tagName: 'INPUT',
+    scrollIntoView() {},
+    focus() {},
+    dispatchEvent() { return true; },
+    click() { setTimeout(() => { portalOpen = true; }, 40); },
+  };
+  const fn2 = vm.runInNewContext(fnSrc, {
+    document: {
+      querySelector: (s) => (s === '#categoryLevel > input' ? triggerInput : null),
+      querySelectorAll: (s) => (s.includes('[role="option"]') && portalOpen ? [portalOption] : []),
+    },
+    Event: FakeEv, PointerEvent: FakeEv, MouseEvent: FakeEv, setTimeout, Date,
+  });
+  const r2 = await fn2('#categoryLevel > input', null, 'Lifestyle', 800);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.mode, 'portal_dropdown');
+  assert.equal(r2.value, 'cat_life');
+  assert.equal(optionClicked, true);
+});
+
+test('v1.5.0 wait_for supports urlIncludes and Shadow DOM selector discovery', async () => {
+  const fnSrc = extractCaseFunc('wait_for', 'sel, txt, urlSub, timeout, waitGone, requireVis', false);
+  const loc = { href: 'https://developer.amazon.com/apps/new' };
+  let shadowReady = false;
+  setTimeout(() => {
+    loc.href = 'https://developer.amazon.com/apps/amzn1.devportal.mobileapp.123';
+    shadowReady = true;
+  }, 50);
+  const shadowBtn = {
+    getBoundingClientRect: () => ({ width: 80, height: 30 }),
+  };
+  const host = {
+    shadowRoot: {
+      querySelectorAll: (s) => (s === '.save-ok' && shadowReady ? [shadowBtn] : []),
+    },
+  };
+  const fn = vm.runInNewContext(fnSrc, {
+    location: loc,
+    document: {
+      body: { innerText: 'Saved successfully' },
+      querySelectorAll: (s) => (s === '*' ? [host] : []),
+    },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    setInterval, clearInterval, Date, Promise,
+  });
+  const res = await fn('.save-ok', 'Saved', 'amzn1.devportal.mobileapp', 1000, false, true);
+  assert.equal(res.found, true);
+  assert.match(res.url, /amzn1\.devportal\.mobileapp\.123/);
+});
+
+test('v1.5.0 read_links extracts Shadow DOM hrefs, filters by hrefIncludes, and skips javascript:', () => {
+  const fnSrc = extractCaseFunc('read_links', 'hrefSub, textSub, maxLinks', false);
+  const a1 = { href: 'https://developer.amazon.com/apps/amzn1.devportal.mobileapp.001', innerText: 'App One' };
+  const a2 = { href: 'https://developer.amazon.com/apps/amzn1.devportal.mobileapp.002', innerText: 'App Two' };
+  const bad = { href: 'javascript:void(0)', innerText: 'Noop' };
+  const other = { href: 'https://developer.amazon.com/docs', innerText: 'Docs' };
+  const shadowHost = {
+    shadowRoot: {
+      querySelectorAll: (s) => (s.includes('a[href]') ? [a2] : []),
+    },
+  };
+  const fn = vm.runInNewContext(fnSrc, {
+    location: { href: 'https://developer.amazon.com/apps' },
+    document: {
+      querySelectorAll: (s) => (s === '*' ? [shadowHost] : [a1, a1, bad, other]),
+    },
+  });
+  const res = fn('amzn1.devportal.mobileapp', '', 50);
+  assert.equal(res.count, 2);
+  assert.deepEqual(Array.from(res.links.map((x) => x.text)), ['App One', 'App Two']);
+});
+
+test('v1.5.0 read_table extracts structured SPA [role="grid"] headers, cells, and row links', () => {
+  const fnSrc = extractCaseFunc('read_table', 'sel, maxRows', false);
+  const row1 = {
+    querySelectorAll: (q) => {
+      if (q.includes('gridcell')) return [{ innerText: 'Sizmrebi' }, { innerText: 'LIVE' }];
+      if (q === 'a[href]') return [{ href: 'https://store.example/app/123', innerText: 'Open' }];
+      return [];
+    },
+  };
+  const grid = {
+    tagName: 'DIV',
+    querySelectorAll: (q) => {
+      if (q === '[role="columnheader"]') return [{ innerText: 'App Name' }, { innerText: 'Status' }];
+      if (q === '[role="row"]') return [row1];
+      return [];
+    },
+  };
+  const fn = vm.runInNewContext(fnSrc, {
+    location: { href: 'https://store.example/apps' },
+    document: {
+      querySelectorAll: (s) => (s.includes('[role="grid"]') ? [grid] : []),
+    },
+  });
+  const res = fn('', 50);
+  assert.equal(res.ok, true);
+  assert.deepEqual(Array.from(res.headers), ['App Name', 'Status']);
+  assert.equal(res.rowCount, 1);
+  assert.deepEqual(Array.from(res.rows[0].cells), ['Sizmrebi', 'LIVE']);
+  assert.equal(res.rows[0].links[0].href, 'https://store.example/app/123');
+});
+
+test('v1.5.0 security invariant: zero eval/new Function/debugger permissions in extension', () => {
+  const bg = fs.readFileSync(path.join(repoRoot, 'extension', 'background.js'), 'utf8');
+  const mf = JSON.parse(fs.readFileSync(path.join(repoRoot, 'extension', 'manifest.json'), 'utf8'));
+  assert.equal(mf.version, '1.5.0');
+  assert.ok(!mf.permissions.includes('debugger'));
+  assert.ok(!/\beval\s*\(|new\s+Function\s*\(/.test(bg));
 });
