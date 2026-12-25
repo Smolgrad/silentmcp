@@ -7,6 +7,10 @@ Connect local AI agents (**Antigravity, Claude Code, Cursor, Codex, OpenClaw**, 
 - **100% Local & Private:** Communicates strictly over `127.0.0.1` with a `0600` per-machine token. Zero telemetry, zero external servers.
 - **Built-in User Control:** One-click Master Pause toggle, live activity log, pinned-tab protection, and customizable Domain Blocklist.
 
+## What's New in v1.4.2
+- **Indexed `silentmcp_fill` (`index`):** Target the N-th matching element (`index: 0, 1, 2...`) when multiple inputs or rich textboxes share the same CSS selector (e.g., YouTube Studio Title vs Description or multi-composer modals).
+- **Polymer / YouTube Studio Menu Support:** Added `tp-yt-paper-item` and `ytd-menu-service-item-renderer` to `read_page` and `click --text` for reliable interaction with YouTube and Polymer dropdown menus.
+
 ## What's New in v1.4.1
 - **Async Lexical Anti-Duplication in `silentmcp_fill`:** Awaits a short DOM settle (`45ms`) after each rich-editor tier (`beforeinput` → `execCommand` → `insertFromPaste` → `paste` → `textContent`) before checking `textMatched()`, preventing 4× text duplication in async Lexical editors (Threads / Instagram / Facebook).
 - **Dropdown Menu Items in `read_page` & `click`:** Includes `[role="menuitem"]`, `[role="menuitemradio"]`, `[role="menuitemcheckbox"]`, and `[role="option"]` so dropdown/popover menu actions can be read and clicked by text cleanly.

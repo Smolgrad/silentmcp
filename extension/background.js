@@ -4,7 +4,7 @@
 const DEFAULT_HOST = "dev.silentmcp.bridge";
 const ALARM_NAME = "silentmcp-keepalive";
 const UPDATE_ALARM_NAME = "silentmcp-autoupdate";
-const VERSION = "1.4.1";
+const VERSION = "1.4.2";
 
 const UPLOAD_TTL_MS = 60_000;
 const UPLOAD_MAX_TOTAL_BYTES = 100 * 1024 * 1024;
@@ -443,7 +443,7 @@ async function handleHostMessage(msg) {
             return out;
           };
           const interactive = [];
-          const q = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="switch"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [contenteditable="true"]';
+          const q = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="switch"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], tp-yt-paper-item, ytd-menu-service-item-renderer, [contenteditable="true"]';
           for (const el of queryAllDeep(document, q)) {
             if (interactive.length >= limitItems) break;
             const isFileInput = el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "file";
@@ -525,7 +525,7 @@ async function handleHostMessage(msg) {
             el = list[idx] || null;
           } else {
             const low = txt.toLowerCase();
-            const q = 'a, button, input[type="submit"], input[type="button"], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], label';
+            const q = 'a, button, input[type="submit"], input[type="button"], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], tp-yt-paper-item, ytd-menu-service-item-renderer, label';
             const matchText = (nodes) => nodes
               .filter((e) => {
                 const r = e.getBoundingClientRect();
@@ -565,12 +565,13 @@ async function handleHostMessage(msg) {
       const typingMode = ["auto", "paste", "chars"].includes(String(params.typingMode || "auto").toLowerCase())
         ? String(params.typingMode || "auto").toLowerCase()
         : "auto";
+      const index = Math.max(0, Number(params.index || 0));
       if (!selector) throw new Error("Missing selector");
       await logAction("fill", selector);
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [selector, value, submit, clear, submitKey, typingMode],
-        func: async (sel, val, doSubmit, doClear, subKey, tMode = "auto") => {
+        args: [selector, value, submit, clear, submitKey, typingMode, index],
+        func: async (sel, val, doSubmit, doClear, subKey, tMode = "auto", idx = 0) => {
           const settle = (ms = 45) => new Promise((r) => setTimeout(r, ms));
           const queryAllDeep = (root, selector, out = [], depth = 0) => {
             if (!root || depth > 5) return out;
@@ -583,7 +584,10 @@ async function handleHostMessage(msg) {
             }
             return out;
           };
-          const el = document.querySelector(sel) || queryAllDeep(document, sel)[0] || null;
+          let list = [];
+          try { list = Array.from(document.querySelectorAll(sel)); } catch {}
+          if (!list.length) list = queryAllDeep(document, sel);
+          const el = list[idx] || null;
           if (!el) return { ok: false, error: "Element not found" };
           el.scrollIntoView?.({ behavior: "instant", block: "center" });
           el.focus?.();

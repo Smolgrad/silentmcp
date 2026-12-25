@@ -41,7 +41,7 @@ function extractCaseFunc(caseName, funcArgs, isAsync = false) {
 }
 
 function extractFillFunc() {
-  return extractCaseFunc('fill', 'sel, val, doSubmit, doClear, subKey, tMode = "auto"', true);
+  return extractCaseFunc('fill', 'sel, val, doSubmit, doClear, subKey, tMode = "auto", idx = 0', true);
 }
 
 function makeFakeEditable({ execCommandOk = true, execCommandInserts = true, pasteInserts = false, initial = 'old', appendOnInsert = false } = {}) {
@@ -133,17 +133,18 @@ function attachNativeReader(stream, onMessage) {
   });
 }
 
-test('extension manifest v3 is v1.4.1 without debugger or eval', () => {
+test('extension manifest v3 is v1.4.2 without debugger or eval', () => {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '1.4.1');
+  assert.equal(manifest.version, '1.4.2');
   assert.ok(!manifest.permissions.includes('debugger'), 'Must never request chrome.debugger');
   assert.ok(manifest.permissions.includes('nativeMessaging'));
   const rawBg = fs.readFileSync(bgPath, 'utf8');
-  assert.ok(rawBg.includes('const VERSION = "1.4.1"'));
+  assert.ok(rawBg.includes('const VERSION = "1.4.2"'));
   assert.ok(rawBg.includes('[role="menuitem"]'));
   assert.ok(rawBg.includes('[role="menuitemradio"]'));
   assert.ok(rawBg.includes('[role="option"]'));
+  assert.ok(rawBg.includes('tp-yt-paper-item'));
   assert.ok(rawBg.includes('Blocked unsafe URL protocol'));
   assert.ok(rawBg.includes('javascript|vbscript|data'));
   assert.ok(rawBg.includes('queryAllDeep'));
@@ -395,7 +396,7 @@ test('silentmcp-mcp v1.4.0 exposes all 17 declarative tools over JSON-RPC stdio'
   await new Promise((resolve) => proc.on('close', resolve));
   assert.equal(lines.length, 3);
   assert.equal(lines[0].result.serverInfo.name, 'silentmcp');
-  assert.equal(lines[0].result.serverInfo.version, '1.4.1');
+  assert.equal(lines[0].result.serverInfo.version, '1.4.2');
   const tools = lines[1].result.tools;
   const toolNames = tools.map((t) => t.name);
   assert.equal(toolNames.length, 17);
@@ -731,4 +732,37 @@ test('read_page cssPath generates semantic [role="dialog"] [role="textbox"][cont
   const res = fn(4000, 50);
   assert.equal(res.interactiveCount, 1);
   assert.equal(res.interactive[0].selector, '[role="dialog"] [role="textbox"][contenteditable="true"]');
+});
+
+test('fill supports index parameter to target the N-th matching input or textbox', async () => {
+  const fnSrc = extractFillFunc();
+  const makeInput = () => ({
+    tagName: 'INPUT',
+    value: '',
+    isContentEditable: false,
+    scrollIntoView() {},
+    focus() {},
+    getAttribute: () => null,
+    dispatchEvent: () => true,
+  });
+  const first = makeInput();
+  const second = makeInput();
+  class FakeEv { constructor(type, opts = {}) { this.type = type; Object.assign(this, opts); } }
+  const ctx = {
+    document: {
+      querySelectorAll: (s) => (s === 'input.field' ? [first, second] : []),
+    },
+    InputEvent: FakeEv,
+    FocusEvent: FakeEv,
+    KeyboardEvent: FakeEv,
+    Event: FakeEv,
+    HTMLInputElement: class {},
+    HTMLTextAreaElement: class {},
+    setTimeout,
+  };
+  const fn = vm.runInNewContext(fnSrc, ctx);
+  const res = await fn('input.field', 'Second field value', false, true, 'enter', 'auto', 1);
+  assert.equal(res.ok, true);
+  assert.equal(first.value, '');
+  assert.equal(second.value, 'Second field value');
 });
